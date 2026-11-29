@@ -6,7 +6,7 @@
 ![Apple Notarized](https://img.shields.io/badge/Apple-Notarized-34C759?style=flat-square&logo=apple&logoColor=white)
 [![Driver License: GPL-3.0](https://img.shields.io/badge/Driver-GPL--3.0-blue?style=flat-square)](THIRD_PARTY_NOTICES.md)
 
-[核心功能](#核心功能) · [安装](#安装) · [兼容性](#兼容性) · [更多截图](#更多截图) · [English](#english-overview)
+[核心功能](#核心功能) · [安装](#安装) · [兼容性](#兼容性) · [更多截图](#更多截图)
 
 > **可能是你能找到最好用的 Google TV / Chromecast 语音遥控器 macOS 配套软件。**
 
@@ -68,16 +68,3 @@
 - **卸载方式**：在应用内「通用 → 驱动与卸载」点击「卸载…」，可一键移除驱动与配置。
 - **文档与反馈**：[技术实现笔记](docs/TECHNICAL_NOTES.md) · [开发与构建指南](DEVELOPMENT.md) · [问题反馈 (Issues)](https://github.com/intelKANG/kkMic/issues)
 - **开源鸣谢**：内置虚拟麦克风驱动基于 [BlackHole](https://github.com/ExistentialAudio/BlackHole)（GPL-3.0）；协议参考 [vRemoter](https://github.com/VincentKingHsu/vRemoter)。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
----
-
-## English Overview
-
-**kkMic** is a native **Google TV / Chromecast Voice Remote for Mac** companion app that turns your remote into a wireless **virtual microphone for macOS** and programmable **macOS Bluetooth voice remote**. Built with a native **ATVV macOS driver** bridge and bundled CoreAudio virtual mic, it works out of the box as a low-latency **voice dictation remote**.
-
-- **Wireless Voice Dictation**: Supports both tap-to-toggle and hold-to-talk on the remote mic button, with automatic fallback to your Mac's backup mic when offline.
-- **14 Keys × 3 Gestures**: Assign independent single-tap, double-tap, and long-press actions (shortcuts, apps, text snippets, app switching).
-- **One-Key Quick Note**: Launch Apple Notes or SnapNote with an automatic `#tag` ready for dictation.
-- **Native & Signed**: Apple Notarized for macOS 13.0+ (Apple Silicon & Intel), with live battery display, in-app updates, and clean uninstall.
-
-**Install**: Download `kkMic.app.zip` from [Releases](https://github.com/intelKANG/kkMic/releases/latest), drag **`kkMic.app`** to `/Applications`, and follow the in-app setup guide.
