@@ -194,7 +194,7 @@ enum ConnectionPhase: Equatable {
         case .connecting:
             return "等待连接"
         case .standby:
-            return "其他收音设备就绪"
+            return "备用麦克风就绪"
         case .keysConnected:
             return "正在连接语音"
         case .voiceReady:
@@ -278,7 +278,8 @@ final class AppModel: ObservableObject {
     @Published var selectedMacMicUID: String = ""
     @Published var currentAudioSource: AudioSource? = nil
 
-    @Published var wakeSelectionIndex: Int = 0
+    @Published var wakeSelectionIndex: Int = KeyboardSettings.followInputSelectionIndex
+    @Published var isWakeFollowingInput: Bool = true
     @Published var inputSelectionIndex: Int = 0
     @Published var voiceModeIndex: Int = 0
     @Published var customWakeTitle: String = "自定义…"
@@ -303,6 +304,11 @@ final class AppModel: ObservableObject {
     let updater: AppUpdater
     private var updaterCancellable: AnyCancellable?
     private var appActiveCancellable: AnyCancellable?
+    private var driverRecoveryTask: Task<Void, Never>?
+    private var pendingAutoConnectAfterDriverInstall: Bool = false
+    private var audioDeviceRefreshTask: Task<Void, Never>?
+    private nonisolated(unsafe) var audioDeviceListenerBlock: AudioObjectPropertyListenerBlock?
+    private nonisolated(unsafe) var audioDeviceListenerInstalled: Bool = false
 
     @Published var unsavedPage: SidebarTab? = nil
     private var unsavedSaveHandler: (() -> Bool)? = nil
@@ -450,8 +456,25 @@ final class AppModel: ObservableObject {
         return !hasEverConnectedRemote && !isRemoteConnected
     }
 
+    var isWakeTriggerEnabled: Bool {
+        keyboardSettings.wakeDefinition() != nil
+    }
+
+    var isWakeFollowUnsupported: Bool {
+        isWakeFollowingInput && keyboardSettings.wakeDefinition() == nil
+    }
+
+    var inputShortcutDisplayName: String {
+        let def = keyboardSettings.inputDefinition()
+        if def.modifiers.isEmpty,
+           let choice = InputShortcut.choices.first(where: { $0.helperKey == def.keyName }) {
+            return choice.name
+        }
+        return def.displayString
+    }
+
     var wakeKeyTitles: [String] {
-        ["不启用"] + InputShortcut.choices.map(\.name) + [customWakeTitle]
+        ["跟随语音软件快捷键", "不启用"] + InputShortcut.choices.map(\.name) + [customWakeTitle]
     }
 
     var inputKeyTitles: [String] {
@@ -490,6 +513,8 @@ final class AppModel: ObservableObject {
         let initialMappings = mappingStore.load()
         self.mappings = initialMappings
         self.voiceModeIndex = 1
+        keyboardSettings.migrateSameKeyWakeToFollowIfNeeded()
+        self.isWakeFollowingInput = keyboardSettings.isWakeFollowingInput
         self.wakeSelectionIndex = keyboardSettings.wakeSelection(choices: InputShortcut.choices)
         self.inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         self.chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
@@ -587,6 +612,56 @@ final class AppModel: ObservableObject {
         updateCustomShortcutTitles()
         if autoRefreshDevices {
             refreshDevices()
+            installAudioDevicesListener()
+        }
+    }
+
+    deinit {
+        if audioDeviceListenerInstalled, let block = audioDeviceListenerBlock {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDevices,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                DispatchQueue.main,
+                block
+            )
+        }
+    }
+
+    private func installAudioDevicesListener() {
+        guard !audioDeviceListenerInstalled else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleDebouncedDeviceRefresh()
+            }
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            block
+        )
+        if status == noErr {
+            audioDeviceListenerBlock = block
+            audioDeviceListenerInstalled = true
+        }
+    }
+
+    private func scheduleDebouncedDeviceRefresh() {
+        audioDeviceRefreshTask?.cancel()
+        audioDeviceRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self, !self.isDriverInstalling else { return }
+            self.refreshDevices()
         }
     }
 
@@ -688,6 +763,61 @@ final class AppModel: ObservableObject {
             statusText = "读取音频设备失败：\(error)"
         }
         refreshMacMics()
+        reconcileDriverStatusAfterDeviceRefresh()
+    }
+
+    func reconcileDriverStatusAfterDeviceRefresh() {
+        if isVirtualMicAvailable {
+            driverRecoveryTask?.cancel()
+            driverRecoveryTask = nil
+            driverInstallError = nil
+            let wasWaitingAutoConnect = pendingAutoConnectAfterDriverInstall
+            pendingAutoConnectAfterDriverInstall = false
+
+            if let msg = driverInstallMessage,
+               msg.contains("正在等待") || msg.contains("已卸载") {
+                driverInstallMessage = wasWaitingAutoConnect ? "kkMic 驱动已就绪" : nil
+            }
+            if !isSessionActive,
+               statusText == "需要安装 kkMic"
+                || statusText == "需要安装 kkMic 虚拟麦克风驱动"
+                || statusText == "正在等待虚拟麦克风就绪…" {
+                statusText = wasWaitingAutoConnect ? "kkMic 驱动已就绪" : "未连接"
+            }
+            if wasWaitingAutoConnect && canConnect {
+                connect()
+            }
+        } else if !isDriverInstalling {
+            if let msg = driverInstallMessage,
+               msg == "kkMic 已就绪" || msg == "kkMic 驱动已就绪" {
+                driverInstallMessage = nil
+            }
+            if statusText == "kkMic 已安装" || statusText == "kkMic 驱动已就绪" {
+                statusText = "需要安装 kkMic 虚拟麦克风驱动"
+            }
+        }
+    }
+
+    private func startDriverRecoveryPolling() {
+        driverRecoveryTask?.cancel()
+        driverRecoveryTask = Task { @MainActor [weak self] in
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if self.isDriverInstalling {
+                    return
+                }
+                self.refreshDevices()
+                if self.isVirtualMicAvailable {
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self, !self.isVirtualMicAvailable else { return }
+            self.driverRecoveryTask = nil
+            self.pendingAutoConnectAfterDriverInstall = false
+            self.driverInstallMessage = "驱动文件已写入，但系统音频服务尚未加载完成，请点击「刷新」或重启电脑"
+            self.statusText = "等待系统加载虚拟麦克风"
+        }
     }
 
     func selectVirtualDevice(at index: Int) {
@@ -729,6 +859,9 @@ final class AppModel: ObservableObject {
             statusText = "收音中，无法安装驱动"
             return
         }
+        driverRecoveryTask?.cancel()
+        driverRecoveryTask = nil
+        pendingAutoConnectAfterDriverInstall = false
         isDriverInstalling = true
         driverInstallError = nil
         driverInstallMessage = reinstall ? "正在重新安装 kkMic…" : "正在安装 kkMic…"
@@ -738,17 +871,26 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             do {
                 try await DriverInstaller.install()
-                self.refreshDevices()
                 self.isDriverInstalling = false
-                self.driverInstallError = nil
-                self.driverInstallMessage = "kkMic 已就绪"
-                self.statusText = "kkMic 已安装"
-                if autoConnectAfterInstall && self.canConnect {
-                    self.connect()
+                self.refreshDevices()
+                if self.isVirtualMicAvailable {
+                    self.driverInstallError = nil
+                    self.driverInstallMessage = "kkMic 驱动已就绪"
+                    self.statusText = "kkMic 驱动已就绪"
+                    if autoConnectAfterInstall && self.canConnect {
+                        self.connect()
+                    }
+                } else {
+                    self.driverInstallError = nil
+                    self.driverInstallMessage = "驱动文件已写入，正在等待系统音频服务恢复…"
+                    self.statusText = "正在等待虚拟麦克风就绪…"
+                    self.pendingAutoConnectAfterDriverInstall = autoConnectAfterInstall
+                    self.startDriverRecoveryPolling()
                 }
             } catch {
                 self.isDriverInstalling = false
                 self.driverInstallMessage = nil
+                self.pendingAutoConnectAfterDriverInstall = false
                 let message = error.localizedDescription
                 self.driverInstallError = message
                 self.statusText = message
@@ -793,6 +935,9 @@ final class AppModel: ObservableObject {
         if isSessionActive {
             disconnect()
         }
+        driverRecoveryTask?.cancel()
+        driverRecoveryTask = nil
+        pendingAutoConnectAfterDriverInstall = false
         isDriverInstalling = true
         driverInstallError = nil
         driverInstallMessage = "正在卸载 kkMic…"
@@ -826,6 +971,9 @@ final class AppModel: ObservableObject {
         if isSessionActive {
             disconnect()
         }
+        driverRecoveryTask?.cancel()
+        driverRecoveryTask = nil
+        pendingAutoConnectAfterDriverInstall = false
         isDriverInstalling = true
         driverInstallError = nil
         driverInstallMessage = "正在彻底卸载 kkMic…"
@@ -850,6 +998,7 @@ final class AppModel: ObservableObject {
                 let knownKeys = [
                     "keyboardWakeKey",
                     "inputShortcutKey",
+                    KeyboardSettings.followMigrationDoneKey,
                     "remoteHybridGesture",
                     self.quickNoteProviderKey,
                     self.snapShortcutKey,
@@ -1061,16 +1210,14 @@ final class AppModel: ObservableObject {
 
     func selectWakeKey(at index: Int) {
         let choices = InputShortcut.choices
-        if index == choices.count + 1 {
+        if index == KeyboardSettings.customSelectionIndex(choicesCount: choices.count) {
             if let value = promptShortcutSafely(previous: keyboardSettings.wakeDefinition(), globalWake: true) {
                 keyboardSettings.saveWakeDefinition(value)
             }
         } else {
             keyboardSettings.saveWake(selection: index, choices: choices)
         }
-        wakeSelectionIndex = keyboardSettings.wakeSelection(choices: choices)
-        updateCustomShortcutTitles()
-        reloadHelperConfiguration()
+        syncWakeShortcutState(reloadHelper: true)
     }
 
     func promptCustomWakeShortcut() {
@@ -1078,9 +1225,7 @@ final class AppModel: ObservableObject {
         if let value = promptShortcutSafely(previous: keyboardSettings.wakeDefinition(), globalWake: true) {
             keyboardSettings.saveWakeDefinition(value)
         }
-        wakeSelectionIndex = keyboardSettings.wakeSelection(choices: InputShortcut.choices)
-        updateCustomShortcutTitles()
-        reloadHelperConfiguration()
+        syncWakeShortcutState(reloadHelper: true)
     }
 
     func selectInputKey(at index: Int) {
@@ -1094,7 +1239,7 @@ final class AppModel: ObservableObject {
         }
         inputSelectionIndex = keyboardSettings.inputSelection(choices: choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
-        updateCustomShortcutTitles()
+        syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
     }
 
     func promptCustomInputShortcut() {
@@ -1104,7 +1249,26 @@ final class AppModel: ObservableObject {
         }
         inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
+        syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
+    }
+
+    private func syncWakeShortcutState(reloadHelper: Bool) {
+        let choices = InputShortcut.choices
+        isWakeFollowingInput = keyboardSettings.isWakeFollowingInput
+        wakeSelectionIndex = keyboardSettings.wakeSelection(choices: choices)
         updateCustomShortcutTitles()
+        if !isSessionActive {
+            if keyboardSettings.wakeDefinition() == nil {
+                keyboardState = .disabled
+                keyboardStatusText = "未启用"
+            } else {
+                keyboardState = .stopped
+                keyboardStatusText = "未连接"
+            }
+        }
+        if reloadHelper {
+            reloadHelperConfiguration()
+        }
     }
 
     func selectVoiceMode(at index: Int) {
@@ -1115,7 +1279,7 @@ final class AppModel: ObservableObject {
 
     func updateCustomShortcutTitles() {
         let choices = InputShortcut.choices
-        if keyboardSettings.wakeSelection(choices: choices) == choices.count + 1,
+        if keyboardSettings.wakeSelection(choices: choices) == KeyboardSettings.customSelectionIndex(choicesCount: choices.count),
            let definition = keyboardSettings.wakeDefinition() {
             customWakeTitle = "自定义：\(definition.displayString)"
         } else {
@@ -1691,7 +1855,7 @@ final class AppModel: ObservableObject {
                 } else if hidConnected {
                     statusText = "已检测到遥控器按键，正在连接语音通道…"
                 } else if isRemoteInStandby {
-                    statusText = hasEverConnectedRemote ? "遥控器离线（使用其他收音设备）" : "未发现遥控器"
+                    statusText = hasEverConnectedRemote ? "遥控器离线（使用备用麦克风）" : "未发现遥控器"
                 } else {
                     statusText = "\(Self.accessibilityPermissionName)权限已就绪"
                 }
@@ -1712,7 +1876,7 @@ final class AppModel: ObservableObject {
         case "remote_standby":
             if !(voiceChannelReady && hidConnected) && !pendingColdStartVoiceWake {
                 isRemoteInStandby = true
-                statusText = hasEverConnectedRemote ? "遥控器离线（使用其他收音设备）" : "未发现遥控器"
+                statusText = hasEverConnectedRemote ? "遥控器离线（使用备用麦克风）" : "未发现遥控器"
                 connectionPhase = .standby
             }
         case "battery_level":
@@ -2055,6 +2219,9 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPermissionStateOnAppActive() {
+        if !isVirtualMicAvailable && !isDriverInstalling {
+            refreshDevices()
+        }
         if requiredPermission == "microphone",
            MacMicrophoneSource.systemPermissionStatus() == .authorized {
             requiredPermission = nil
@@ -2150,7 +2317,8 @@ final class AppModel: ObservableObject {
     }()
 
     var appVersionString: String {
-        if let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+        if Bundle.main.bundleIdentifier == AppUpdater.expectedBundleIdentifier,
+           let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
             return short
         }
         if let short = Self.fallbackPlistDictionary?["CFBundleShortVersionString"] as? String {
@@ -2160,7 +2328,8 @@ final class AppModel: ObservableObject {
     }
 
     var appBuildString: String {
-        if let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+        if Bundle.main.bundleIdentifier == AppUpdater.expectedBundleIdentifier,
+           let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
             return build
         }
         if let build = Self.fallbackPlistDictionary?["CFBundleVersion"] as? String {

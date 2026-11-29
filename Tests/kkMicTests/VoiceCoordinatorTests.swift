@@ -1,5 +1,5 @@
 import XCTest
-import RemoteAudio
+@testable import RemoteAudio
 import VoiceSessions
 @testable import kkMic
 
@@ -571,7 +571,7 @@ extension VoiceCoordinatorTests {
         XCTAssertEqual(h.shortcutCount(), 0)
     }
 
-    func testBundleVersionBumpedTo1_1_2Build12InBothInfoPlists() throws {
+    func testBundleVersionBumpedTo1_1_3Build13InBothInfoPlists() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -585,12 +585,12 @@ extension VoiceCoordinatorTests {
         XCTAssertEqual(appPlist?["CFBundleIdentifier"] as? String, "local.kkvoice.app")
         XCTAssertEqual(appPlist?["CFBundleName"] as? String, "kkMic")
         XCTAssertEqual(appPlist?["CFBundleDisplayName"] as? String, "kkMic")
-        XCTAssertEqual(appPlist?["CFBundleShortVersionString"] as? String, "1.1.2")
-        XCTAssertEqual(appPlist?["CFBundleVersion"] as? String, "12")
+        XCTAssertEqual(appPlist?["CFBundleShortVersionString"] as? String, "1.1.3")
+        XCTAssertEqual(appPlist?["CFBundleVersion"] as? String, "13")
         XCTAssertEqual(helperPlist?["CFBundleIdentifier"] as? String, "local.kkvoice.remote-helper")
         XCTAssertEqual(helperPlist?["CFBundleName"] as? String, "kkMic Remote Helper")
-        XCTAssertEqual(helperPlist?["CFBundleShortVersionString"] as? String, "1.1.2")
-        XCTAssertEqual(helperPlist?["CFBundleVersion"] as? String, "12")
+        XCTAssertEqual(helperPlist?["CFBundleShortVersionString"] as? String, "1.1.3")
+        XCTAssertEqual(helperPlist?["CFBundleVersion"] as? String, "13")
     }
 
     func testAccessibilityAndInputMonitoringPermissionRecoveryAndPrompt() {
@@ -658,5 +658,31 @@ extension VoiceCoordinatorTests {
         model.handleHelperMessage(["type": "hid_connected"])
         XCTAssertNil(model.requiredPermission)
         XCTAssertNotEqual(model.connectionPhase, .permissionRequired("input-monitoring"))
+    }
+
+    @MainActor
+    func testReconcileDriverStatusClearsStaleContradictoryMessages() {
+        let model = AppModel(autoRefreshDevices: false)
+        model.availableDevices = []
+        model.isDriverInstalling = false
+        model.driverInstallMessage = "kkMic 已就绪"
+        model.statusText = "kkMic 已安装"
+
+        model.reconcileDriverStatusAfterDeviceRefresh()
+        XCTAssertNil(model.driverInstallMessage)
+        XCTAssertEqual(model.statusText, "需要安装 kkMic 虚拟麦克风驱动")
+
+        // When CoreAudio later reports kkMic available, stale waiting/error status clears cleanly.
+        model.driverInstallError = "旧错误"
+        model.driverInstallMessage = "驱动文件已写入，正在等待系统音频服务恢复…"
+        model.statusText = "正在等待虚拟麦克风就绪…"
+        model.availableDevices = [
+            KKAudioOutputDevice(uid: DriverInstaller.deviceUID, name: DriverInstaller.deviceName, transportType: 0)
+        ]
+
+        model.reconcileDriverStatusAfterDeviceRefresh()
+        XCTAssertNil(model.driverInstallError)
+        XCTAssertNil(model.driverInstallMessage)
+        XCTAssertEqual(model.statusText, "未连接")
     }
 }

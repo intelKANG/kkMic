@@ -3,32 +3,23 @@ import VoiceSessions
 
 struct SnapNoteView: View {
     @ObservedObject var model: AppModel
+    @State private var draftProvider: QuickNoteProvider
     @State private var tokenInput: String
     @State private var draftShortcut: String?
     @State private var draftTag: String
     @State private var draftEndpoint: String
-    @State private var draftPort: String
+    @State private var saveError: String? = nil
 
     private static let controlColumnWidth: CGFloat = 240
     private static let wideControlColumnWidth: CGFloat = 310
 
     init(model: AppModel) {
         self.model = model
+        _draftProvider = State(initialValue: model.quickNoteProvider)
         _tokenInput = State(initialValue: "")
         _draftShortcut = State(initialValue: model.snapNoteShortcut)
         _draftTag = State(initialValue: model.snapNoteTagName)
         _draftEndpoint = State(initialValue: model.snapNoteMCPEndpoint)
-        _draftPort = State(initialValue: model.snapNoteMCPPort)
-    }
-
-    private var providerBinding: Binding<QuickNoteProvider> {
-        Binding(
-            get: { model.quickNoteProvider },
-            set: { newValue in
-                model.selectQuickNoteProvider(newValue)
-                syncUnsavedState()
-            }
-        )
     }
 
     private var effectiveShortcutText: String {
@@ -39,64 +30,36 @@ struct SnapNoteView: View {
     }
 
     private var hasUnsavedChanges: Bool {
+        if draftProvider != model.quickNoteProvider {
+            return true
+        }
         if draftTag.trimmingCharacters(in: .whitespaces) != model.snapNoteTagName {
             return true
         }
-        if model.quickNoteProvider == .snapNote {
+        if draftProvider == .snapNote {
             let tokenDirty = !tokenInput.isEmpty
             let shortcutDirty = (draftShortcut != model.snapNoteShortcut)
             let endpointDirty = (draftEndpoint.trimmingCharacters(in: .whitespacesAndNewlines) != model.snapNoteMCPEndpoint)
-            let portDirty = (draftPort.trimmingCharacters(in: .whitespacesAndNewlines) != model.snapNoteMCPPort)
-            return tokenDirty || shortcutDirty || endpointDirty || portDirty
+            return tokenDirty || shortcutDirty || endpointDirty
         }
         return false
     }
 
-    private var endpointBinding: Binding<String> {
-        Binding(
-            get: { draftEndpoint },
-            set: { newValue in
-                draftEndpoint = newValue
-                if let extracted = AppModel.extractPortString(from: newValue) {
-                    draftPort = extracted
-                }
-            }
-        )
-    }
-
-    private var portBinding: Binding<String> {
-        Binding(
-            get: { draftPort },
-            set: { newValue in
-                let filtered = newValue.filter(\.isNumber)
-                draftPort = filtered
-                if let updatedEndpoint = AppModel.applyingPort(filtered, to: draftEndpoint) {
-                    draftEndpoint = updatedEndpoint
-                }
-            }
-        )
-    }
-
     var body: some View {
-        PageScaffold(title: "快速笔记") {
-            if model.isControlsLocked {
-                StatusPill(
-                    title: "收音中不可修改",
-                    tone: .warning,
-                    systemImage: "lock.fill"
-                )
-            }
-        } content: {
+        PageScaffold {
             VStack(alignment: .leading, spacing: DS.s12) {
                 configurationCard
-                howItWorksCard
+                triggerHintBar
             }
+            .animation(DS.stateAnimation, value: draftProvider)
+            .animation(DS.stateAnimation, value: hasUnsavedChanges)
         }
         .onAppear {
             loadFromModel()
             syncUnsavedState()
         }
-        .onChange(of: model.quickNoteProvider) { _ in
+        .onChange(of: model.quickNoteProvider) { newValue in
+            draftProvider = newValue
             syncUnsavedState()
         }
         .onChange(of: model.snapNoteShortcut) { newValue in
@@ -111,49 +74,58 @@ struct SnapNoteView: View {
             draftEndpoint = newValue
             syncUnsavedState()
         }
-        .onChange(of: model.snapNoteMCPPort) { newValue in
-            draftPort = newValue
+        .onChange(of: draftProvider) { _ in
+            saveError = nil
             syncUnsavedState()
         }
         .onChange(of: tokenInput) { _ in
+            saveError = nil
             syncUnsavedState()
         }
         .onChange(of: draftShortcut) { _ in
+            saveError = nil
             syncUnsavedState()
         }
         .onChange(of: draftTag) { _ in
+            saveError = nil
             syncUnsavedState()
         }
         .onChange(of: draftEndpoint) { _ in
-            syncUnsavedState()
-        }
-        .onChange(of: draftPort) { _ in
+            saveError = nil
             syncUnsavedState()
         }
     }
 
     private func loadFromModel() {
+        draftProvider = model.quickNoteProvider
         draftShortcut = model.snapNoteShortcut
         draftTag = model.snapNoteTagName
         draftEndpoint = model.snapNoteMCPEndpoint
-        draftPort = model.snapNoteMCPPort
+        saveError = nil
     }
 
     @discardableResult
     private func performSave() -> Bool {
+        let resolvedPort = AppModel.extractPortString(from: draftEndpoint)
+            ?? String(AppModel.defaultSnapNotePort)
         let ok = model.saveQuickNoteConfiguration(
-            provider: model.quickNoteProvider,
+            provider: draftProvider,
             tagName: draftTag,
             token: tokenInput,
             shortcutEncoded: draftShortcut ?? model.snapNoteShortcut,
             mcpEndpoint: draftEndpoint,
-            mcpPort: draftPort
+            mcpPort: resolvedPort
         )
         if ok {
             tokenInput = ""
+            saveError = nil
+            draftProvider = model.quickNoteProvider
+            draftTag = model.snapNoteTagName
+            draftShortcut = model.snapNoteShortcut
             draftEndpoint = model.snapNoteMCPEndpoint
-            draftPort = model.snapNoteMCPPort
             model.clearUnsavedChanges(for: .snapNote)
+        } else {
+            saveError = model.statusText
         }
         return ok
     }
@@ -175,9 +147,15 @@ struct SnapNoteView: View {
     private var configurationCard: some View {
         Card(padding: DS.s16) {
             VStack(alignment: .leading, spacing: 10) {
-                SectionHeader("设置", systemImage: "note.text.badge.plus") {
-                    HStack(spacing: DS.s8) {
-                        if model.quickNoteProvider == .snapNote {
+                SectionHeader("快速笔记设置", systemImage: "note.text.badge.plus") {
+                    if model.isControlsLocked {
+                        StatusPill(
+                            title: "收音中不可修改",
+                            tone: .warning,
+                            systemImage: "lock.fill"
+                        )
+                    } else if draftProvider == .snapNote {
+                        HStack(spacing: DS.s8) {
                             Button {
                                 model.openSnapNoteWebsite()
                             } label: {
@@ -186,14 +164,10 @@ struct SnapNoteView: View {
                             .controlSize(.small)
                             .help("打开闪念笔记官方网站")
 
+                            let isConfigured = model.hasSnapNoteToken && model.snapNoteShortcut != nil
                             StatusPill(
-                                title: model.hasSnapNoteToken ? "已配置" : "未配置",
-                                tone: model.hasSnapNoteToken ? .connected : .disconnected
-                            )
-                        } else {
-                            StatusPill(
-                                title: "系统内置",
-                                tone: .connected
+                                title: isConfigured ? "已配置" : "待配置",
+                                tone: isConfigured ? .connected : .disconnected
                             )
                         }
                     }
@@ -202,43 +176,44 @@ struct SnapNoteView: View {
                 CardDivider()
 
                 LabeledRow("笔记软件", systemImage: "app.badge.checkmark") {
-                    Picker("", selection: providerBinding) {
+                    Menu {
                         ForEach(QuickNoteProvider.allCases) { provider in
-                            Text(provider.title).tag(provider)
+                            Button {
+                                withAnimation(DS.stateAnimation) {
+                                    draftProvider = provider
+                                    saveError = nil
+                                }
+                            } label: {
+                                if draftProvider == provider {
+                                    Label(provider.title, systemImage: "checkmark")
+                                } else {
+                                    Text(provider.title)
+                                }
+                            }
                         }
+                    } label: {
+                        Text(draftProvider.title)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    .menuStyle(.borderedButton)
                     .frame(width: Self.controlColumnWidth)
                     .disabled(model.isControlsLocked)
                 }
 
-                if model.quickNoteProvider == .snapNote {
+                if draftProvider == .snapNote {
                     CardDivider()
 
                     LabeledRow(
                         "MCP 地址",
-                        subtitle: "本机或局域网数据接口 URL",
+                        subtitle: "本机或局域网 MCP 接口，含端口号（默认 31090）",
                         systemImage: "network"
                     ) {
-                        TextField(AppModel.defaultSnapNoteEndpoint, text: endpointBinding)
+                        TextField(AppModel.defaultSnapNoteEndpoint, text: $draftEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption.monospaced())
                             .frame(width: Self.wideControlColumnWidth)
-                            .disabled(model.isControlsLocked)
-                    }
-
-                    CardDivider()
-
-                    LabeledRow(
-                        "端口",
-                        subtitle: "默认 31090，与上方地址自动同步",
-                        systemImage: "number.square"
-                    ) {
-                        TextField("31090", text: portBinding)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout.monospacedDigit())
-                            .frame(width: Self.controlColumnWidth)
                             .disabled(model.isControlsLocked)
                     }
 
@@ -294,7 +269,7 @@ struct SnapNoteView: View {
 
                 LabeledRow(
                     "标签",
-                    subtitle: model.quickNoteProvider == .appleNotes ? "新建备忘录后自动写入 #标签（1–20 字）" : "新建笔记后自动添加（1–20 字）",
+                    subtitle: draftProvider == .appleNotes ? "新建备忘录后自动写入 #标签（1–20 字）" : "新建笔记后自动添加（1–20 字）",
                     systemImage: "tag"
                 ) {
                     TextField("闪念", text: $draftTag)
@@ -303,68 +278,85 @@ struct SnapNoteView: View {
                         .disabled(model.isControlsLocked)
                 }
 
-                CardDivider()
+                if hasUnsavedChanges {
+                    CardDivider()
 
-                HStack(alignment: .center, spacing: DS.s12) {
-                    if hasUnsavedChanges {
-                        HStack(spacing: 6) {
-                            StatusDot(tone: .warning, size: 7)
-                            Text("有未保存修改")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                    HStack(alignment: .center, spacing: DS.s12) {
+                        if let saveError, !saveError.isEmpty {
+                            HStack(spacing: 6) {
+                                StatusDot(tone: .error, size: 7)
+                                Text(saveError)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                StatusDot(tone: .warning, size: 7)
+                                Text("有未保存修改")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
-                    }
 
-                    Spacer()
+                        Spacer()
 
-                    Button("保存") {
-                        performSave()
+                        Button("放弃") {
+                            withAnimation(DS.stateAnimation) {
+                                tokenInput = ""
+                                loadFromModel()
+                            }
+                        }
+                        .disabled(model.isControlsLocked)
+                        .help("放弃未保存的修改")
+
+                        Button("保存") {
+                            performSave()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(model.isControlsLocked)
+                        .help("保存设置")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.isControlsLocked)
-                    .help("保存设置")
+                    .transition(.opacity)
                 }
             }
         }
     }
 
-    private var howItWorksCard: some View {
-        Card(padding: DS.s16) {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader("工作原理", systemImage: "sparkles")
-
-                CardDivider()
-
-                if model.quickNoteProvider == .appleNotes {
-                    VStack(alignment: .leading, spacing: 6) {
-                        stepRow(number: "1", text: "按下映射为「新建快速笔记」的遥控器按键")
-                        stepRow(number: "2", text: "自动唤醒系统「备忘录」并发送 ⌘N 新建空白笔记")
-                        stepRow(number: "3", text: "自动写入 #标签 并换行聚焦正文，按语音键即可直接说话")
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        stepRow(number: "1", text: "按下映射为「新建快速笔记」的遥控器按键")
-                        stepRow(number: "2", text: "发送新建快捷键，闪念笔记新建一条笔记")
-                        stepRow(number: "3", text: "通过 MCP 接口自动为新笔记添加上方设置的标签")
-                    }
-                }
-            }
-        }
-    }
-
-    private func stepRow(number: String, text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(number)
-                .font(.caption.bold())
-                .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
-                .background(
-                    Circle()
-                        .fill(DS.subtleFill)
-                )
-            Text(text)
+    private var triggerHintBar: some View {
+        HStack(alignment: .center, spacing: DS.s12) {
+            Image(systemName: "info.circle")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+
+            Text(
+                draftProvider == .appleNotes
+                    ? "在「按键」页将任意按键设为「新建快速笔记」，按下后自动打开 Apple 备忘录并写入 #标签。"
+                    : "在「按键」页将任意按键设为「新建快速笔记」，按下后发送快捷键新建笔记并通过 MCP 自动打标签。"
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: DS.s8)
+
+            Button("前往按键页") {
+                model.requestSelectTab(.mappings)
+            }
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
         }
+        .padding(.horizontal, DS.s16)
+        .padding(.vertical, DS.s12)
+        .background(
+            RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
+                .fill(DS.subtleFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
+                .strokeBorder(DS.border, lineWidth: 1)
+        )
     }
 }

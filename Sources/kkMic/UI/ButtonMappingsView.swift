@@ -11,11 +11,11 @@ struct ButtonMappingsView: View {
         var id: String { rawValue }
     }
 
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     @State private var draft: ButtonMappings
     @State private var selectedButtonID: String
     @State private var editingGesture: EditingGesture = .singleTap
-    @State private var saveFeedback: String? = nil
 
     private let customShortcutChoice = "__shortcut"
     private let chooseAppChoice = "__app"
@@ -41,15 +41,15 @@ struct ButtonMappingsView: View {
         .init(id: "01", name: "电源", symbol: "power", isFixedVoice: false)
     ]
 
-    // Right column (top-to-bottom matching the physical Google TV remote right side)
+    // Right column (strict monotonic top-to-bottom matching RemoteIllustration.anchorPoint(for:).y)
     private static let rightColumnItems: [ButtonMeta] = [
         .init(id: "07", name: "确认", symbol: "circle.inset.filled", isFixedVoice: false),
         .init(id: "06", name: "方向右", symbol: "arrow.right", isFixedVoice: false),
+        .init(id: "0C", name: "音量＋", symbol: "speaker.wave.3.fill", isFixedVoice: false),
+        .init(id: "0D", name: "音量－", symbol: "speaker.wave.1.fill", isFixedVoice: false),
         .init(id: "voice", name: "语音键", symbol: "mic.fill", isFixedVoice: true),
         .init(id: "08", name: "静音", symbol: "speaker.slash.fill", isFixedVoice: false),
         .init(id: "0F", name: "Netflix", symbol: "film.fill", isFixedVoice: false),
-        .init(id: "0C", name: "音量＋", symbol: "speaker.wave.3.fill", isFixedVoice: false),
-        .init(id: "0D", name: "音量－", symbol: "speaker.wave.1.fill", isFixedVoice: false),
         .init(id: "11", name: "信源", symbol: "display", isFixedVoice: false)
     ]
 
@@ -71,30 +71,23 @@ struct ButtonMappingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             PageScaffold(
-                title: "按键",
-                subtitle: "每个按键可同时配置单击、双击和长按动作，互不冲突",
                 scrollable: false,
-                headerAccessory: {
-                    Picker("", selection: $editingGesture) {
-                        ForEach(EditingGesture.allCases) { gesture in
-                            Text(gestureTabTitle(for: gesture)).tag(gesture)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 246)
-                    .help("点击切换正在编辑的手势层；单击、双击、长按可同时生效")
-                }
+                padding: EdgeInsets(top: 18, leading: DS.s24, bottom: 16, trailing: DS.s24)
             ) {
                 VStack(alignment: .leading, spacing: DS.s12) {
-                    switcherBannerCard
+                    topControlBar
                     mappingWorkbench
+                    Spacer(minLength: 0)
                 }
             }
 
-            stickyBottomBar
+            if hasUnsavedChanges {
+                stickyBottomBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .background(DS.windowBackground)
+        .animation(DS.stateAnimation, value: hasUnsavedChanges)
         .onAppear {
             if let id = Self.normalizeButtonID(model.lastPressedButtonID) {
                 selectedButtonID = id
@@ -124,54 +117,58 @@ struct ButtonMappingsView: View {
             onSave: { saveMappings() },
             onDiscard: {
                 draft = model.mappings
-                saveFeedback = nil
             }
         )
     }
 
-    // MARK: - Top Switcher Banner
+    // MARK: - Compact Top Control Bar
 
-    private var switcherBannerCard: some View {
-        Card(padding: 10) {
-            HStack(alignment: .center, spacing: DS.s12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(DS.subtleFill)
-                        .frame(width: 30, height: 30)
-                    Image(systemName: "rectangle.stack.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.secondary)
+    private var topControlBar: some View {
+        HStack(alignment: .center, spacing: DS.s12) {
+            Picker("", selection: $editingGesture) {
+                ForEach(EditingGesture.allCases) { gesture in
+                    Text(gestureTabTitle(for: gesture)).tag(gesture)
                 }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 236)
+            .help("每个按键可同时配置单击、双击与长按动作，互不冲突")
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("左右键切换应用")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text("方向左/右直接切换应用")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+            Spacer(minLength: DS.s12)
 
-                Spacer(minLength: DS.s12)
-
+            HStack(spacing: DS.s8) {
+                Text("左右键切换应用")
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
                 Toggle("", isOn: $draft.appSwitcherNavigation)
                     .labelsHidden()
                     .toggleStyle(.kkSwitch)
                     .accessibilityLabel("左右键切换应用")
-                    .onChange(of: draft.appSwitcherNavigation) { _ in
-                        saveFeedback = nil
+            }
+            .help("开启后方向左/右直接切换应用")
+
+            if draft != .defaults {
+                Button("恢复默认") {
+                    withAnimation(DS.stateAnimation) {
+                        draft = .defaults
                     }
+                }
+                .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("恢复所有按键为默认映射")
             }
         }
+        .frame(minHeight: 32)
     }
 
     // MARK: - Standard Three-Column Workbench
 
     private var mappingWorkbench: some View {
-        HStack(alignment: .top, spacing: DS.s16) {
-            // Left column (7 buttons, top-aligned with remote and right column)
-            VStack(spacing: 14) {
+        HStack(alignment: .top, spacing: 20) {
+            // Left column (7 × 44pt cards + 6 × 19pt spacing = 422pt)
+            VStack(spacing: 19) {
                 ForEach(Self.leftColumnItems) { item in
                     buttonRowCard(for: item, side: .left)
                 }
@@ -180,10 +177,10 @@ struct ButtonMappingsView: View {
 
             // Center remote stage (top-aligned with both card columns)
             centerRemoteStage
-                .frame(width: 168, alignment: .top)
+                .frame(width: 178, alignment: .top)
 
-            // Right column (8 items including fixed voice card, top-aligned)
-            VStack(spacing: 6) {
+            // Right column (8 × 44pt cards + 7 × 10pt spacing = 422pt)
+            VStack(spacing: 10) {
                 ForEach(Self.rightColumnItems) { item in
                     buttonRowCard(for: item, side: .right)
                 }
@@ -213,7 +210,7 @@ struct ButtonMappingsView: View {
                         endPoint: .bottom
                     )
                 )
-                .frame(width: 160, height: 392)
+                .frame(width: 174, height: 428)
                 .overlay(
                     Capsule(style: .circular)
                         .strokeBorder(DS.border, lineWidth: 1)
@@ -273,7 +270,7 @@ struct ButtonMappingsView: View {
                             )
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    Text("短按切换收音，或长按说话松开结束")
+                    Text("短按切换 · 长按松开结束")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -282,7 +279,7 @@ struct ButtonMappingsView: View {
 
                 Spacer(minLength: 0)
             }
-            .frame(minHeight: 28)
+            .frame(height: 28)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(DS.stateAnimation) {
@@ -405,7 +402,7 @@ struct ButtonMappingsView: View {
 
                 actionMenu(for: item.id, lockedBySwitcher: lockedBySwitcher)
             }
-            .frame(minHeight: 28)
+            .frame(height: 28)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(DS.stateAnimation) {
@@ -521,7 +518,7 @@ struct ButtonMappingsView: View {
         }
         .menuStyle(.borderedButton)
         .controlSize(.small)
-        .frame(width: 130)
+        .frame(width: 124)
         .disabled(lockedBySwitcher)
         .simultaneousGesture(
             TapGesture().onEnded {
@@ -532,7 +529,7 @@ struct ButtonMappingsView: View {
         )
     }
 
-    // MARK: - Sticky Bottom Bar
+    // MARK: - Sticky Bottom Bar (Only shown when hasUnsavedChanges)
 
     private var stickyBottomBar: some View {
         VStack(spacing: 0) {
@@ -540,28 +537,23 @@ struct ButtonMappingsView: View {
 
             HStack(alignment: .center, spacing: DS.s12) {
                 HStack(spacing: DS.s8) {
-                    StatusDot(tone: hasUnsavedChanges ? .warning : .connected, size: 7)
-                    Text(
-                        hasUnsavedChanges
-                            ? "有未保存更改"
-                            : (saveFeedback ?? "已保存")
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    StatusDot(tone: .warning, size: 7)
+                    Text("有未保存更改")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: DS.s8)
 
-                Button("恢复默认") {
+                Button("放弃更改") {
                     withAnimation(DS.stateAnimation) {
-                        draft = .defaults
-                        saveFeedback = "已恢复默认，点击保存生效"
+                        draft = model.mappings
                     }
                 }
                 .controlSize(.regular)
                 .fixedSize(horizontal: true, vertical: false)
-                .help("恢复默认")
+                .help("放弃当前未保存的按键修改")
 
                 Button("保存") {
                     saveMappings()
@@ -615,30 +607,49 @@ struct ButtonMappingsView: View {
             y: cardRect.midY
         )
 
-        let midX = (startPoint.x + targetPoint.x) / 2
+        let bodyLeftX = remoteRect.minX + remoteRect.width * RemoteIllustration.bodyLeftUnitX
+        let bodyRightX = remoteRect.minX + remoteRect.width * RemoteIllustration.bodyRightUnitX
+
         var path = Path()
         path.move(to: startPoint)
-        path.addCurve(
-            to: targetPoint,
-            control1: CGPoint(x: midX, y: startPoint.y),
-            control2: CGPoint(x: midX, y: targetPoint.y)
-        )
+
+        if item.id == "07" {
+            // Center OK button shares Y=92 with Right (06); arch cleanly above 06
+            // while staying well right of Up (03), entering the top-right card horizontally.
+            let control1 = CGPoint(x: (bodyRightX + startPoint.x) / 2, y: startPoint.y)
+            let control2 = CGPoint(x: targetPoint.x + 10, y: startPoint.y)
+            path.addCurve(to: targetPoint, control1: control1, control2: control2)
+        } else {
+            let turnX: CGFloat
+            if item.side == .left {
+                turnX = (startPoint.x + min(bodyLeftX, targetPoint.x)) / 2
+            } else {
+                turnX = (max(bodyRightX, targetPoint.x) + startPoint.x) / 2
+            }
+            path.addCurve(
+                to: targetPoint,
+                control1: CGPoint(x: turnX, y: startPoint.y),
+                control2: CGPoint(x: turnX, y: targetPoint.y)
+            )
+        }
 
         if isSelected {
             context.stroke(
                 path,
-                with: .color(Color.accentColor.opacity(0.85)),
+                with: .color(Color.accentColor.opacity(0.92)),
                 style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
             )
-            let startDot = Path(ellipseIn: CGRect(x: startPoint.x - 3.5, y: startPoint.y - 3.5, width: 7, height: 7))
-            let endDot = Path(ellipseIn: CGRect(x: targetPoint.x - 3.5, y: targetPoint.y - 3.5, width: 7, height: 7))
+            let dotRadius: CGFloat = 3.0
+            let startDot = Path(ellipseIn: CGRect(x: startPoint.x - dotRadius, y: startPoint.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2))
+            let endDot = Path(ellipseIn: CGRect(x: targetPoint.x - dotRadius, y: targetPoint.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2))
             context.fill(startDot, with: .color(Color.accentColor))
             context.fill(endDot, with: .color(Color.accentColor))
         } else {
+            let inactiveOpacity: Double = colorScheme == .dark ? 0.14 : 0.09
             context.stroke(
                 path,
-                with: .color(Color.primary.opacity(0.11)),
-                style: StrokeStyle(lineWidth: 1.0, lineCap: .round, dash: [3, 3])
+                with: .color(Color.primary.opacity(inactiveOpacity)),
+                style: StrokeStyle(lineWidth: 1.0, lineCap: .round)
             )
         }
     }
@@ -729,7 +740,6 @@ struct ButtonMappingsView: View {
         }
         if let replacement, ActionCatalog.isValid(replacement) {
             setAction(replacement, for: id)
-            saveFeedback = nil
         }
     }
 
@@ -737,7 +747,6 @@ struct ButtonMappingsView: View {
     func saveMappings() -> Bool {
         do {
             try model.applyMappings(draft)
-            saveFeedback = "已保存"
             model.clearUnsavedChanges(for: .mappings)
             return true
         } catch {

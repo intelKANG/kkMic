@@ -17,7 +17,7 @@ struct ConnectionView: View {
     }
 
     var body: some View {
-        PageScaffold(title: "连接") {
+        PageScaffold {
             HStack(alignment: .top, spacing: DS.s20) {
                 deviceHeroCard
                     .frame(width: 264)
@@ -43,7 +43,7 @@ struct ConnectionView: View {
 
     private var deviceHeroCard: some View {
         Card(padding: DS.s20) {
-            VStack(alignment: .center, spacing: DS.s16) {
+            VStack(alignment: .center, spacing: 15) {
                 HStack(spacing: DS.s8) {
                     GoogleAssistantDotsView(size: 14)
                     Text("遥控器")
@@ -119,7 +119,7 @@ struct ConnectionView: View {
                     if model.isRecording {
                         Circle()
                             .stroke(Color.blue.opacity(0.32), lineWidth: 2)
-                            .frame(width: 156, height: 156)
+                            .frame(width: 146, height: 146)
                     }
 
                     RemoteIllustration(
@@ -128,7 +128,7 @@ struct ConnectionView: View {
                     )
                     .padding(.vertical, 8)
                 }
-                .frame(height: 212)
+                .frame(height: 204)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .animation(DS.stateAnimation, value: model.isRecording)
 
@@ -149,6 +149,7 @@ struct ConnectionView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -157,21 +158,24 @@ struct ConnectionView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     channelStepRow(
                         icon: "dot.radiowaves.left.and.right",
-                        title: "蓝牙",
+                        title: "蓝牙连接",
                         stateText: bluetoothStepText,
-                        tone: bluetoothStepTone
+                        tone: bluetoothStepTone,
+                        helpText: "遥控器与 Mac 的蓝牙链路状态"
                     )
                     channelStepRow(
                         icon: "dpad.fill",
-                        title: "按键",
+                        title: "按键控制",
                         stateText: hidStepText,
-                        tone: hidStepTone
+                        tone: hidStepTone,
+                        helpText: "方向键、返回键与自定义按键监听状态"
                     )
                     channelStepRow(
                         icon: "waveform.badge.mic",
-                        title: "语音",
+                        title: "语音通道",
                         stateText: voiceStepText,
-                        tone: voiceStepTone
+                        tone: voiceStepTone,
+                        helpText: "遥控器麦克风蓝牙音频通道状态"
                     )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -190,10 +194,10 @@ struct ConnectionView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(!model.canConnect)
-                    .help(!model.isVirtualMicAvailable ? "请先安装 kkMic" : "连接遥控器")
+                    .help(!model.isVirtualMicAvailable ? "请先安装 kkMic 虚拟麦克风驱动" : "连接遥控器")
 
                     if !model.isVirtualMicAvailable {
-                        Text("需先安装 kkMic 才可连接")
+                        Text(DriverInstaller.isBundleInstalled ? "等待虚拟麦克风驱动生效" : "需先安装虚拟麦克风驱动")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
@@ -206,6 +210,7 @@ struct ConnectionView: View {
                                 Image(systemName: "dot.radiowaves.left.and.right")
                                 Text("搜索遥控器")
                                     .fontWeight(.semibold)
+                                    .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -220,6 +225,7 @@ struct ConnectionView: View {
                                 }
                             } label: {
                                 Text("配对说明")
+                                    .lineLimit(1)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.large)
@@ -253,15 +259,15 @@ struct ConnectionView: View {
         case .connecting:
             return "配对或按键唤醒后将自动连接"
         case .standby:
-            return "当前使用其他收音设备 · 按遥控器任意键自动重连"
+            return "使用备用麦克风 · 按遥控器任意键重连"
         case .keysConnected:
             return "正在连接语音"
         case .voiceReady:
-            return "按语音键或键盘触发键说话"
+            return model.isWakeTriggerEnabled ? "按语音键或键盘触发键说话" : "按遥控器语音键说话"
         case .recording:
-            return "按语音键或键盘触发键结束"
+            return model.isWakeTriggerEnabled ? "按语音键或键盘触发键结束" : "再按语音键结束"
         case .permissionRequired:
-            return "授权后重新连接"
+            return "授权后自动恢复"
         case .error(let msg):
             return msg
         }
@@ -366,7 +372,7 @@ struct ConnectionView: View {
             return "已就绪"
         }
         if model.connectionPhase == .standby {
-            return "其他收音设备"
+            return "备用收音"
         }
         if model.isSessionActive {
             return "待连接"
@@ -378,7 +384,8 @@ struct ConnectionView: View {
         icon: String,
         title: String,
         stateText: String,
-        tone: StatusTone
+        tone: StatusTone,
+        helpText: String
     ) -> some View {
         HStack(spacing: 10) {
             ZStack {
@@ -400,12 +407,17 @@ struct ConnectionView: View {
                     .foregroundStyle(tone == .disconnected ? .secondary : .primary)
             }
         }
+        .help(helpText)
     }
 
     private var statusCard: some View {
         Card(padding: DS.s16) {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeader("状态", systemImage: "waveform.path.ecg")
+
+                if !model.isVirtualMicAvailable {
+                    driverInstallBanner
+                }
 
                 if let permission = model.activePermissionIssue {
                     permissionBanner(for: permission)
@@ -414,21 +426,21 @@ struct ConnectionView: View {
                 HStack(alignment: .top, spacing: DS.s12) {
                     statusTile(
                         title: "遥控器",
-                        value: model.statusText,
+                        value: remoteStatusTileText,
                         icon: "dot.radiowaves.up.forward",
-                        tone: model.connectionPhase.tone
+                        tone: remoteStatusTileTone
                     )
                     statusTile(
                         title: "键盘触发键",
-                        value: model.wakeSelectionIndex == 0 ? "未启用" : model.keyboardStatusText,
+                        value: !model.isWakeTriggerEnabled ? "未启用" : model.keyboardStatusText,
                         icon: "keyboard",
-                        tone: model.wakeSelectionIndex == 0 ? .disconnected : keyboardTone
+                        tone: !model.isWakeTriggerEnabled ? .disconnected : keyboardTone
                     )
                     statusTile(
-                        title: "音源",
-                        value: model.activeOrStandbySource.isRemote ? "遥控器" : "其他收音设备",
-                        icon: model.activeOrStandbySource.isRemote ? "appletvremote.gen4" : "mic.fill",
-                        tone: audioSourceTone
+                        title: "当前音源",
+                        value: audioSourceTileText,
+                        icon: audioSourceTileIcon,
+                        tone: audioSourceTileTone
                     )
                 }
 
@@ -439,44 +451,28 @@ struct ConnectionView: View {
         }
     }
 
-    private var pairingGuideBar: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-            Text("首次配对：同时长按「← + 🏠」3 秒至指示灯闪烁，在系统蓝牙中连接 Chromecast Remote")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-
-            Spacer(minLength: 4)
-
-            Button("蓝牙设置") {
-                model.openBluetoothSettings()
-            }
-            .controlSize(.small)
-            .fixedSize()
-            .help("打开系统蓝牙设置")
+    private var remoteStatusTileText: String {
+        if model.isDriverInstalling {
+            return "正在安装驱动…"
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
-                .fill(DS.subtleFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
-                .strokeBorder(DS.border, lineWidth: 1)
-        )
+        if !model.isVirtualMicAvailable {
+            return DriverInstaller.isBundleInstalled ? "等待驱动生效" : "需安装驱动"
+        }
+        let trimmed = model.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return model.connectionPhase.headlineTitle
+        }
+        return trimmed
     }
 
-    private var audioSourceTone: StatusTone {
-        if model.isRecording {
-            return .recording
+    private var remoteStatusTileTone: StatusTone {
+        if model.isDriverInstalling {
+            return .connecting
         }
-        return .connected
+        if !model.isVirtualMicAvailable {
+            return .warning
+        }
+        return model.connectionPhase.tone
     }
 
     private var keyboardTone: StatusTone {
@@ -492,6 +488,45 @@ struct ConnectionView: View {
         case .disabled, .stopped:
             return .disconnected
         }
+    }
+
+    private var audioSourceTileText: String {
+        if !model.isVirtualMicAvailable {
+            return "驱动未就绪"
+        }
+        if model.isRecording {
+            return model.activeOrStandbySource.isRemote ? "遥控器（收音中）" : "备用麦克风（收音中）"
+        }
+        if !model.isSessionActive {
+            return "未连接"
+        }
+        return model.activeOrStandbySource.isRemote ? "遥控器" : "备用麦克风"
+    }
+
+    private var audioSourceTileIcon: String {
+        if !model.isVirtualMicAvailable {
+            return "exclamationmark.triangle"
+        }
+        if model.isRecording {
+            return "waveform"
+        }
+        if !model.isSessionActive {
+            return "mic"
+        }
+        return model.activeOrStandbySource.isRemote ? "appletvremote.gen4" : "mic.fill"
+    }
+
+    private var audioSourceTileTone: StatusTone {
+        if !model.isVirtualMicAvailable {
+            return .warning
+        }
+        if model.isRecording {
+            return .recording
+        }
+        if !model.isSessionActive {
+            return .disconnected
+        }
+        return .connected
     }
 
     private func statusTile(
@@ -513,11 +548,140 @@ struct ConnectionView: View {
             }
             Text(value)
                 .font(.callout.weight(.medium))
-                .foregroundStyle(value == "未启用" ? .secondary : .primary)
+                .foregroundStyle(tone == .disconnected ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
+                .fill(DS.subtleFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
+                .strokeBorder(DS.border, lineWidth: 1)
+        )
+    }
+
+    private var driverBannerDisplayMessage: String? {
+        guard let msg = model.driverInstallMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !msg.isEmpty else {
+            return nil
+        }
+        // Never show stale positive "ready/installed" copy inside a missing-driver warning banner.
+        if msg == "kkMic 已就绪" || msg == "kkMic 驱动已就绪" || msg == "kkMic 已安装" {
+            return nil
+        }
+        return msg
+    }
+
+    private var driverInstallBanner: some View {
+        let bundleOnDisk = DriverInstaller.isBundleInstalled
+        return HStack(alignment: .center, spacing: DS.s12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title3)
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(bundleOnDisk ? "kkMic 虚拟麦克风尚未生效" : "尚未安装 kkMic 虚拟麦克风驱动")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if let err = model.driverInstallError {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let msg = driverBannerDisplayMessage {
+                    Text(msg)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if bundleOnDisk {
+                    Text("系统音频服务可能尚未加载完成，请点击「刷新」或重新安装驱动")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("安装后即可在语音输入法中选用 kkMic 麦克风")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: DS.s8)
+
+            if model.isDriverInstalling {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("安装中…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if bundleOnDisk {
+                HStack(spacing: 6) {
+                    Button("刷新") {
+                        model.refreshDevices()
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+
+                    Button("重新安装") {
+                        model.installDriver(reinstall: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(model.isControlsLocked)
+                }
+            } else {
+                Button("一键安装") {
+                    model.installDriver(reinstall: false)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(model.isControlsLocked)
+            }
+        }
+        .padding(DS.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(0.11))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+        )
+    }
+
+    private var pairingGuideBar: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+
+            Text("首次配对：同时长按「← + 🏠」3 秒至指示灯闪烁，在系统蓝牙中连接 Chromecast Remote")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: DS.s8)
+
+            Button("蓝牙设置") {
+                model.openBluetoothSettings()
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .help("打开系统蓝牙设置")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
                 .fill(DS.subtleFill)
@@ -552,15 +716,17 @@ struct ConnectionView: View {
             .buttonStyle(.borderedProminent)
             .tint(.orange)
             .controlSize(.small)
+            .fixedSize()
         }
         .padding(DS.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.12))
+                .fill(Color.orange.opacity(0.11))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
         )
     }
 
@@ -573,8 +739,11 @@ struct ConnectionView: View {
     }
 
     private var selectedWakeSummary: String {
+        if model.isWakeFollowingInput {
+            return "\(model.inputShortcutDisplayName)（跟随）"
+        }
         let titles = model.wakeKeyTitles
-        let idx = titles.indices.contains(model.wakeSelectionIndex) ? model.wakeSelectionIndex : 0
+        let idx = titles.indices.contains(model.wakeSelectionIndex) ? model.wakeSelectionIndex : KeyboardSettings.disabledSelectionIndex
         return titles[idx]
     }
 
@@ -584,9 +753,38 @@ struct ConnectionView: View {
         return titles[idx]
     }
 
+    private var wakeRowSubtitle: String {
+        if model.isWakeTriggerEnabled,
+           model.keyboardState == .permissionRequired || model.keyboardState == .failed {
+            return model.keyboardStatusText
+        }
+        if model.isWakeFollowUnsupported {
+            return "当前语音快捷键不支持全局监听，请单独选择触发键"
+        }
+        if model.isWakeFollowingInput {
+            return "默认跟随语音软件快捷键，也可单独调整"
+        }
+        return "用电脑键盘触发遥控器收音（可选）"
+    }
+
+    private var wakeRowSubtitleColor: Color {
+        if model.isWakeTriggerEnabled {
+            if model.keyboardState == .permissionRequired {
+                return .orange
+            }
+            if model.keyboardState == .failed {
+                return .red
+            }
+        }
+        if model.isWakeFollowUnsupported {
+            return .orange
+        }
+        return .secondary
+    }
+
     private var voiceSettingsCard: some View {
-        Card(padding: DS.s16) {
-            VStack(alignment: .leading, spacing: 9) {
+        Card(padding: DS.s20) {
+            VStack(alignment: .leading, spacing: 11) {
                 SectionHeader("语音设置", systemImage: "slider.horizontal.3") {
                     if model.isControlsLocked {
                         HStack(spacing: 4) {
@@ -603,6 +801,147 @@ struct ConnectionView: View {
                                 .fill(Color.orange.opacity(0.12))
                         )
                     }
+                }
+
+                CardDivider()
+
+                LabeledRow(
+                    "语音软件快捷键",
+                    subtitle: "需与输入法「免按 / 点按」快捷键一致",
+                    systemImage: "bolt.horizontal.circle"
+                ) {
+                    Menu {
+                        ForEach(Array(model.inputKeyTitles.enumerated()), id: \.offset) { idx, title in
+                            Button {
+                                model.selectInputKey(at: idx)
+                            } label: {
+                                if idx == model.inputSelectionIndex {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(title)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(selectedInputSummary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .menuStyle(.borderedButton)
+                    .frame(width: Self.controlColumnWidth)
+                    .disabled(model.isControlsLocked)
+                }
+
+                CardDivider()
+
+                LabeledRow(
+                    "键盘触发键",
+                    subtitle: wakeRowSubtitle,
+                    subtitleColor: wakeRowSubtitleColor,
+                    systemImage: "command.square"
+                ) {
+                    Menu {
+                        Button {
+                            model.selectWakeKey(at: KeyboardSettings.followInputSelectionIndex)
+                        } label: {
+                            let title = "跟随语音软件快捷键（\(model.inputShortcutDisplayName)）"
+                            if model.isWakeFollowingInput {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+
+                        Button {
+                            model.selectWakeKey(at: KeyboardSettings.disabledSelectionIndex)
+                        } label: {
+                            if model.wakeSelectionIndex == KeyboardSettings.disabledSelectionIndex {
+                                Label("不启用", systemImage: "checkmark")
+                            } else {
+                                Text("不启用")
+                            }
+                        }
+
+                        Divider()
+
+                        ForEach(Array(InputShortcut.choices.enumerated()), id: \.offset) { offset, choice in
+                            let idx = KeyboardSettings.firstChoiceSelectionIndex + offset
+                            Button {
+                                model.selectWakeKey(at: idx)
+                            } label: {
+                                if model.wakeSelectionIndex == idx {
+                                    Label(choice.name, systemImage: "checkmark")
+                                } else {
+                                    Text(choice.name)
+                                }
+                            }
+                        }
+
+                        Divider()
+
+                        let customIdx = KeyboardSettings.customSelectionIndex(choicesCount: InputShortcut.choices.count)
+                        Button {
+                            model.selectWakeKey(at: customIdx)
+                        } label: {
+                            if model.wakeSelectionIndex == customIdx {
+                                Label(model.customWakeTitle, systemImage: "checkmark")
+                            } else {
+                                Text(model.customWakeTitle)
+                            }
+                        }
+                    } label: {
+                        Text(selectedWakeSummary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .menuStyle(.borderedButton)
+                    .frame(width: Self.controlColumnWidth)
+                    .disabled(model.isControlsLocked)
+                }
+
+                CardDivider()
+
+                LabeledRow(
+                    "备用麦克风",
+                    subtitle: "遥控器离线时自动切换",
+                    systemImage: "mic.badge.plus"
+                ) {
+                    Menu {
+                        Button {
+                            model.selectSystemDefaultMacMic()
+                        } label: {
+                            if model.selectedMacMicUID.isEmpty {
+                                Label("系统默认", systemImage: "checkmark")
+                            } else {
+                                Text("系统默认")
+                            }
+                        }
+
+                        if !model.availableMacMics.isEmpty {
+                            Divider()
+                            ForEach(model.availableMacMics, id: \.uid) { mic in
+                                Button {
+                                    model.selectMacMic(uid: mic.uid)
+                                } label: {
+                                    if model.selectedMacMicUID == mic.uid {
+                                        Label(mic.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(mic.displayName)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(model.selectedMacMicTitle)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .menuStyle(.borderedButton)
+                    .frame(width: Self.controlColumnWidth)
+                    .disabled(model.isControlsLocked)
                 }
 
                 CardDivider()
@@ -645,167 +984,12 @@ struct ConnectionView: View {
                     .frame(width: Self.controlColumnWidth, alignment: .trailing)
                 }
 
-                if !model.isVirtualMicAvailable {
-                    HStack(alignment: .center, spacing: DS.s12) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("需要安装 kkMic")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            if let err = model.driverInstallError {
-                                Text(err)
-                                    .font(.caption2)
-                                    .foregroundStyle(.red)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } else if let msg = model.driverInstallMessage {
-                                Text(msg)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Spacer(minLength: DS.s8)
-
-                        if model.isDriverInstalling {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("安装中…")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Button("安装 kkMic") {
-                                model.installDriver(reinstall: false)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(model.isControlsLocked)
-                        }
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
-                            .fill(Color.orange.opacity(0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.30), lineWidth: 1)
-                    )
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "其他收音设备",
-                    subtitle: "遥控器未就绪时自动使用",
-                    systemImage: "mic.badge.plus"
-                ) {
-                    Menu {
-                        Button {
-                            model.selectSystemDefaultMacMic()
-                        } label: {
-                            if model.selectedMacMicUID.isEmpty {
-                                Label("系统默认", systemImage: "checkmark")
-                            } else {
-                                Text("系统默认")
-                            }
-                        }
-
-                        if !model.availableMacMics.isEmpty {
-                            Divider()
-                            ForEach(model.availableMacMics, id: \.uid) { mic in
-                                Button {
-                                    model.selectMacMic(uid: mic.uid)
-                                } label: {
-                                    if model.selectedMacMicUID == mic.uid {
-                                        Label(mic.displayName, systemImage: "checkmark")
-                                    } else {
-                                        Text(mic.displayName)
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Text(model.selectedMacMicTitle)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .menuStyle(.borderedButton)
-                    .frame(width: Self.controlColumnWidth)
-                    .disabled(model.isControlsLocked)
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "语音软件快捷键",
-                    subtitle: "需与输入法「免按 / 点按开始结束」快捷键一致",
-                    systemImage: "bolt.horizontal.circle"
-                ) {
-                    Menu {
-                        ForEach(Array(model.inputKeyTitles.enumerated()), id: \.offset) { idx, title in
-                            Button {
-                                model.selectInputKey(at: idx)
-                            } label: {
-                                if idx == model.inputSelectionIndex {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(title)
-                                }
-                            }
-                        }
-                    } label: {
-                        Text(selectedInputSummary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .menuStyle(.borderedButton)
-                    .frame(width: Self.controlColumnWidth)
-                    .disabled(model.isControlsLocked)
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "键盘触发键（可选）",
-                    subtitle: "用电脑键盘激活遥控器，使遥控器作为麦克风收音",
-                    systemImage: "command.square"
-                ) {
-                    Menu {
-                        ForEach(Array(model.wakeKeyTitles.enumerated()), id: \.offset) { idx, title in
-                            Button {
-                                model.selectWakeKey(at: idx)
-                            } label: {
-                                if idx == model.wakeSelectionIndex {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(title)
-                                }
-                            }
-                        }
-                    } label: {
-                        Text(selectedWakeSummary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .menuStyle(.borderedButton)
-                    .frame(width: Self.controlColumnWidth)
-                    .disabled(model.isControlsLocked)
-                }
-
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: "info.circle.fill")
                         .font(.caption)
                         .foregroundStyle(Color.accentColor)
 
-                    Text("请在输入法中将麦克风选为「kkMic」（停用或卸载后改回「系统默认」），并开启「免按 / 启动语音输入」模式。")
+                    Text("在语音输入法中将麦克风设为「kkMic」并开启免按模式")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -813,14 +997,15 @@ struct ConnectionView: View {
 
                     Spacer(minLength: 4)
 
-                    Button("引导说明") {
+                    Button("上手引导") {
                         model.showIMEOnboardingGuide = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize()
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
@@ -878,9 +1063,9 @@ private struct IMEOnboardingGuideSheet: View {
                     )
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("语音输入法设置引导")
+                    Text("快速上手引导")
                         .font(.title3.bold())
-                    Text("已适配豆包输入法、微信输入法、Vokie、Typeless（其他软件大概率兼容但未做专门测试）")
+                    Text("按以下 3 步完成配置，即可用遥控器语音输入")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -889,26 +1074,46 @@ private struct IMEOnboardingGuideSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 12) {
-                guideSection(
-                    step: "1",
-                    title: "将输入法麦克风设为「kkMic」",
-                    detail: "在豆包输入法 / 微信输入法 / Vokie / Typeless 的设置中，将麦克风设备选择为「kkMic」。若日后停用或卸载 kkMic，请手动改回「系统默认」。"
-                )
+                HStack(alignment: .top, spacing: 10) {
+                    stepBadge("1")
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("配对遥控器")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button("打开蓝牙设置") {
+                                model.openBluetoothSettings()
+                            }
+                            .controlSize(.small)
+                        }
+                        Text("同时长按遥控器「← 返回 + 🏠 主页」3 秒至指示灯闪烁，在系统蓝牙中连接 Chromecast Remote。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
 
                 guideSection(
                     step: "2",
-                    title: "开启各输入法的「免按 / 免提」模式",
-                    detail: "只需在输入法中开启下方模式，kkMic 会自动让遥控器同时支持「短按一下切换」与「按住说话、松开结束」两种按法："
+                    title: "设置输入法麦克风",
+                    detail: "在豆包输入法 / 微信输入法 / Vokie / Typeless 的设置中，将麦克风选为「kkMic」（停用或卸载后改回「系统默认」）。"
+                )
+
+                guideSection(
+                    step: "3",
+                    title: "开启免按模式 & 核对快捷键",
+                    detail: "在输入法中开启下方模式并确认快捷键与 kkMic「语音软件快捷键」一致（默认 Fn），kkMic 会自动同时支持「短按切换」与「按住说话、松开结束」："
                 )
 
                 VStack(alignment: .leading, spacing: 8) {
                     appRuleRow(
                         app: "豆包输入法",
-                        rule: "语音输入 → 点击设置「免按模式」，「全局唤起语音」设置为「持续模式」。"
+                        rule: "语音输入 → 开启「免按模式」，「全局唤起语音」设为「持续模式」。"
                     )
                     appRuleRow(
                         app: "微信输入法",
-                        rule: "语音输入 → 快捷键 → 选「启动语音输入」，关闭「按住说话」，启用「快捷键全局生效」。"
+                        rule: "语音输入 → 快捷键 → 选「启动语音输入」，关闭「按住说话」，启用「全局生效」。"
                     )
                     appRuleRow(
                         app: "Vokie",
@@ -916,7 +1121,7 @@ private struct IMEOnboardingGuideSheet: View {
                     )
                     appRuleRow(
                         app: "Typeless",
-                        rule: "目前已适配语音输入功能，开启单击开始/结束语音输入的快捷键模式即可。"
+                        rule: "开启单击开始 / 结束语音输入的快捷键模式即可。"
                     )
                 }
                 .padding(12)
@@ -929,16 +1134,10 @@ private struct IMEOnboardingGuideSheet: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(DS.border, lineWidth: 1)
                 )
-
-                guideSection(
-                    step: "3",
-                    title: "核对触发快捷键",
-                    detail: "确保 kkMic「连接」页中的「语音软件快捷键」与你在输入法内设置的快捷键一致（默认为 Fn）。「键盘触发键（可选）」默认关闭，完成输入法设置后可按需开启。"
-                )
             }
 
             HStack {
-                Text("后续可随时在「连接」页右下角点击「引导说明」再次查看")
+                Text("后续可随时在「连接」页点击「上手引导」再次查看")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -954,17 +1153,21 @@ private struct IMEOnboardingGuideSheet: View {
             .padding(.top, 4)
         }
         .padding(24)
-        .frame(width: 520)
+        .frame(width: 530)
+    }
+
+    private func stepBadge(_ step: String) -> some View {
+        Text(step)
+            .font(.caption.bold())
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(Circle().fill(Color.accentColor))
+            .padding(.top, 1)
     }
 
     private func guideSection(step: String, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(step)
-                .font(.caption.bold())
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(Color.accentColor))
-                .padding(.top, 1)
+            stepBadge(step)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)

@@ -3,7 +3,14 @@ import VoiceSessions
 
 /// Persist stable helper key identifiers rather than menu indexes or titles.
 struct KeyboardSettings {
+    static let followInputSelectionIndex = 0
+    static let disabledSelectionIndex = 1
+    static let firstChoiceSelectionIndex = 2
+    static func customSelectionIndex(choicesCount: Int) -> Int { firstChoiceSelectionIndex + choicesCount }
+    static let followMigrationDoneKey = "didMigrateWakeFollowInput.v1"
+
     private static let defaultKeyName = "Fn"
+    private static let followInputValue = "follow_input"
     private static let disabledValue = "disabled"
     private let defaults: UserDefaults
     private let wakeKey = "keyboardWakeKey"
@@ -11,11 +18,34 @@ struct KeyboardSettings {
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
+    /// Default on fresh install is following `inputShortcutKey` until the user explicitly changes wake key.
+    var isWakeFollowingInput: Bool {
+        guard let raw = defaults.string(forKey: wakeKey) else { return true }
+        return raw == Self.followInputValue
+    }
+
+    /// One-time migration for upgrading users who previously had to set wake key manually to the exact same key as input shortcut.
+    func migrateSameKeyWakeToFollowIfNeeded() {
+        guard !defaults.bool(forKey: Self.followMigrationDoneKey) else { return }
+        defer { defaults.set(true, forKey: Self.followMigrationDoneKey) }
+        guard let rawWake = defaults.string(forKey: wakeKey),
+              rawWake != Self.disabledValue,
+              rawWake != Self.followInputValue,
+              let wakeDef = ShortcutDefinition(encoded: rawWake) ?? ShortcutDefinition(keyName: rawWake),
+              wakeDef == inputDefinition() else {
+            return
+        }
+        defaults.set(Self.followInputValue, forKey: wakeKey)
+    }
+
     func wakeSelection(choices: [InputShortcut]) -> Int {
-        guard let definition = wakeDefinition() else { return 0 }
+        if isWakeFollowingInput { return Self.followInputSelectionIndex }
+        guard let definition = wakeDefinition() else { return Self.disabledSelectionIndex }
         guard definition.modifiers.isEmpty,
-              let index = choices.firstIndex(where: { $0.helperKey == definition.keyName }) else { return choices.count + 1 }
-        return index + 1 // Menu index zero means disabled.
+              let index = choices.firstIndex(where: { $0.helperKey == definition.keyName }) else {
+            return Self.customSelectionIndex(choicesCount: choices.count)
+        }
+        return Self.firstChoiceSelectionIndex + index
     }
 
     func inputSelection(choices: [InputShortcut]) -> Int {
@@ -26,6 +56,10 @@ struct KeyboardSettings {
     }
 
     func wakeDefinition() -> ShortcutDefinition? {
+        if isWakeFollowingInput {
+            let input = inputDefinition()
+            return input.supportedByLegacyKeyboardTrigger ? input : nil
+        }
         guard let raw = defaults.string(forKey: wakeKey), raw != Self.disabledValue else {
             return nil
         }
@@ -44,10 +78,29 @@ struct KeyboardSettings {
     }
     func saveInputDefinition(_ value: ShortcutDefinition) { defaults.set(value.encoded, forKey: inputKey) }
 
+    func saveWakeFollowInput() {
+        defaults.set(Self.followInputValue, forKey: wakeKey)
+    }
+
+    func saveWakeDisabled() {
+        defaults.set(Self.disabledValue, forKey: wakeKey)
+    }
+
     func saveWake(selection: Int, choices: [InputShortcut]) {
-        let index = selection - 1
-        if choices.indices.contains(index) { defaults.set(choices[index].helperKey, forKey: wakeKey) }
-        else { defaults.removeObject(forKey: wakeKey) }
+        if selection == Self.followInputSelectionIndex {
+            saveWakeFollowInput()
+            return
+        }
+        if selection == Self.disabledSelectionIndex {
+            saveWakeDisabled()
+            return
+        }
+        let index = selection - Self.firstChoiceSelectionIndex
+        if choices.indices.contains(index) {
+            defaults.set(choices[index].helperKey, forKey: wakeKey)
+        } else {
+            saveWakeDisabled()
+        }
     }
 
     func saveInput(selection: Int, choices: [InputShortcut]) {

@@ -5,7 +5,7 @@ struct AboutView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        PageScaffold(title: "关于") {
+        PageScaffold {
             VStack(alignment: .leading, spacing: DS.s16) {
                 brandHeroCard
                 projectSupportCard
@@ -36,7 +36,7 @@ struct AboutView: View {
                             )
                     }
 
-                    Text("Google TV 遥控器语音输入与按键映射工具")
+                    Text("Google TV / Chromecast 语音遥控器 macOS 配套软件")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -77,15 +77,15 @@ struct AboutView: View {
     }
 
     private var projectSupportCard: some View {
-        Card(padding: DS.s20) {
-            VStack(alignment: .leading, spacing: DS.s16) {
+        Card(padding: DS.s16) {
+            VStack(alignment: .leading, spacing: DS.s12) {
                 SectionHeader("项目与反馈", systemImage: "bubble.left.and.exclamationmark.bubble.right")
 
                 CardDivider()
 
                 LabeledRow(
-                    "kkMic 开源仓库",
-                    subtitle: "查看项目源码、版本说明与使用指南",
+                    "开源仓库",
+                    subtitle: "源码、版本说明与使用指南",
                     systemImage: "chevron.left.forwardslash.chevron.right"
                 ) {
                     Button {
@@ -99,14 +99,14 @@ struct AboutView: View {
                 CardDivider()
 
                 LabeledRow(
-                    "问题与建议反馈",
-                    subtitle: "遇到 Bug 或有功能建议？欢迎提交 Issue",
+                    "问题与建议",
+                    subtitle: "遇到 Bug 或有功能建议，欢迎提交 Issue",
                     systemImage: "exclamationmark.bubble"
                 ) {
                     Button {
                         model.openExternalURL("https://github.com/intelKANG/kkMic/issues")
                     } label: {
-                        Label("反馈问题 / 建议", systemImage: "arrow.up.right.square")
+                        Label("提交 Issue", systemImage: "arrow.up.right.square")
                     }
                     .help("在 GitHub Issues 提交问题或建议")
                 }
@@ -115,14 +115,14 @@ struct AboutView: View {
     }
 
     private var acknowledgementsCard: some View {
-        Card(padding: DS.s20) {
-            VStack(alignment: .leading, spacing: DS.s16) {
+        Card(padding: DS.s16) {
+            VStack(alignment: .leading, spacing: DS.s12) {
                 SectionHeader("开源鸣谢", systemImage: "heart.text.square")
 
                 CardDivider()
 
                 LabeledRow(
-                    "BlackHole",
+                    "BlackHole (GPL-3.0)",
                     subtitle: "虚拟音频驱动",
                     systemImage: "waveform.circle"
                 ) {

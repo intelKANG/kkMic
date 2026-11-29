@@ -52,20 +52,26 @@ struct GeneralView: View {
         )
     }
 
+    private let permissionColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
+
     var body: some View {
-        PageScaffold(title: "通用") {
-            VStack(alignment: .leading, spacing: 10) {
-                startupCard
+        PageScaffold {
+            VStack(alignment: .leading, spacing: 12) {
+                regularCard
                 updateCard
                 permissionsCard
+                driverCard
             }
         }
     }
 
-    private var startupCard: some View {
-        Card(padding: 13) {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader("启动与运行", systemImage: "power.circle")
+    private var regularCard: some View {
+        Card(padding: 14) {
+            VStack(alignment: .leading, spacing: 9) {
+                SectionHeader("常规", systemImage: "slider.horizontal.3")
 
                 CardDivider()
 
@@ -113,7 +119,7 @@ struct GeneralView: View {
 
                 LabeledRow(
                     "菜单栏图标",
-                    subtitle: model.showMenuBarIcon ? "关闭窗口时隐藏至菜单栏" : "已关闭，关闭窗口时保留在程序坞",
+                    subtitle: "关闭窗口时隐藏至菜单栏",
                     systemImage: "menubar.rectangle"
                 ) {
                     Toggle("", isOn: menuBarIconBinding)
@@ -126,7 +132,7 @@ struct GeneralView: View {
 
                 LabeledRow(
                     "收音提示音",
-                    subtitle: "开始、结束或取消收音时播放轻柔提示音，盲操更安心",
+                    subtitle: "开始、结束或取消收音时播放提示音",
                     systemImage: "speaker.wave.2"
                 ) {
                     HStack(spacing: DS.s8) {
@@ -155,64 +161,13 @@ struct GeneralView: View {
                             .accessibilityLabel("收音提示音")
                     }
                 }
-
-                CardDivider()
-
-                LabeledRow(
-                    "虚拟麦克风驱动",
-                    subtitle: driverRowSubtitle,
-                    systemImage: "waveform.badge.mic"
-                ) {
-                    if model.isDriverInstalling {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(model.driverInstallMessage ?? "处理中…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        HStack(spacing: DS.s8) {
-                            Button(model.isVirtualMicAvailable ? "重新安装驱动" : "安装 kkMic") {
-                                model.installDriver(reinstall: true)
-                            }
-                            .controlSize(.small)
-                            .disabled(model.isControlsLocked)
-
-                            if model.isVirtualMicAvailable || DriverInstaller.isBundleInstalled || DriverInstaller.isLegacyBundleInstalled {
-                                Button("卸载驱动") {
-                                    model.promptUninstallDialog()
-                                }
-                                .controlSize(.small)
-                                .disabled(model.isControlsLocked)
-                            }
-                        }
-                    }
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "完全卸载 kkMic",
-                    subtitle: "移除虚拟麦克风驱动、清理配置并将应用移至废纸篓",
-                    systemImage: "trash"
-                ) {
-                    Button(role: .destructive) {
-                        model.promptUninstallDialog()
-                    } label: {
-                        Text("卸载 kkMic…")
-                            .foregroundStyle(.red)
-                    }
-                    .controlSize(.small)
-                    .disabled(model.isControlsLocked || model.isDriverInstalling)
-                }
             }
         }
     }
 
     private var updateCard: some View {
-        Card(padding: 13) {
-            VStack(alignment: .leading, spacing: 8) {
+        Card(padding: 14) {
+            VStack(alignment: .leading, spacing: 9) {
                 SectionHeader("软件更新", systemImage: "arrow.triangle.2.circlepath.circle") {
                     HStack(spacing: DS.s8) {
                         Text(model.updater.statusSummaryText)
@@ -259,6 +214,130 @@ struct GeneralView: View {
         }
     }
 
+    private var permissionsCard: some View {
+        Card(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader("系统权限", systemImage: "hand.raised.circle")
+
+                LazyVGrid(columns: permissionColumns, spacing: 10) {
+                    permissionTile(
+                        title: AppModel.accessibilityPermissionName,
+                        purpose: "发送快捷键与键盘触发",
+                        systemImage: "figure.wave.circle",
+                        permissionKey: "accessibility"
+                    )
+                    permissionTile(
+                        title: "输入监控",
+                        purpose: "响应遥控器按键",
+                        systemImage: "keyboard.badge.eye",
+                        permissionKey: "input-monitoring"
+                    )
+                    permissionTile(
+                        title: "蓝牙",
+                        purpose: "连接遥控器语音",
+                        systemImage: "dot.radiowaves.left.and.right",
+                        permissionKey: "bluetooth"
+                    )
+                    permissionTile(
+                        title: "麦克风",
+                        purpose: "离线时使用备用麦克风",
+                        systemImage: "mic.circle",
+                        permissionKey: "microphone"
+                    )
+                }
+            }
+        }
+    }
+
+    private func permissionTile(
+        title: String,
+        purpose: String,
+        systemImage: String,
+        permissionKey: String
+    ) -> some View {
+        let hasIssue = (model.activePermissionIssue == permissionKey)
+
+        return HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(hasIssue ? Color.orange : .secondary)
+                .frame(width: 20)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(purpose)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            Button("打开") {
+                model.openPermissionSettings(for: permissionKey)
+            }
+            .controlSize(.small)
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
+                .fill(hasIssue ? Color.orange.opacity(0.08) : DS.subtleFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
+                .strokeBorder(hasIssue ? Color.orange.opacity(0.32) : DS.border, lineWidth: 1)
+        )
+    }
+
+    private var driverCard: some View {
+        Card(padding: 14) {
+            VStack(alignment: .leading, spacing: 9) {
+                SectionHeader("驱动与卸载", systemImage: "wrench.and.screwdriver")
+
+                CardDivider()
+
+                LabeledRow(
+                    "虚拟麦克风驱动",
+                    subtitle: driverRowSubtitle,
+                    systemImage: "waveform.badge.mic"
+                ) {
+                    if model.isDriverInstalling {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(model.driverInstallMessage ?? "处理中…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack(spacing: DS.s8) {
+                            Button(model.isVirtualMicAvailable ? "重新安装驱动" : "安装驱动") {
+                                model.installDriver(reinstall: model.isVirtualMicAvailable)
+                            }
+                            .controlSize(.small)
+                            .disabled(model.isControlsLocked)
+
+                            Button(role: .destructive) {
+                                model.promptUninstallDialog()
+                            } label: {
+                                Text("卸载…")
+                                    .foregroundStyle(.red)
+                            }
+                            .controlSize(.small)
+                            .disabled(model.isControlsLocked)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private var driverRowSubtitle: String {
         if let err = model.driverInstallError {
             return err
@@ -266,66 +345,6 @@ struct GeneralView: View {
         if let msg = model.driverInstallMessage {
             return msg
         }
-        return model.isVirtualMicAvailable ? "kkMic 已安装" : "尚未安装 kkMic"
-    }
-
-    private var permissionsCard: some View {
-        Card(padding: 13) {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader("系统权限", systemImage: "hand.raised.circle")
-
-                CardDivider()
-
-                LabeledRow(
-                    AppModel.accessibilityPermissionName,
-                    subtitle: "发送快捷键与监听唤醒键",
-                    systemImage: "figure.wave.circle"
-                ) {
-                    Button("打开设置") {
-                        model.openPermissionSettings(for: "accessibility")
-                    }
-                    .controlSize(.small)
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "输入监控",
-                    subtitle: "响应遥控器按键",
-                    systemImage: "keyboard.badge.eye"
-                ) {
-                    Button("打开设置") {
-                        model.openPermissionSettings(for: "input-monitoring")
-                    }
-                    .controlSize(.small)
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "蓝牙",
-                    subtitle: "连接遥控器语音",
-                    systemImage: "dot.radiowaves.left.and.right"
-                ) {
-                    Button("打开设置") {
-                        model.openPermissionSettings(for: "bluetooth")
-                    }
-                    .controlSize(.small)
-                }
-
-                CardDivider()
-
-                LabeledRow(
-                    "麦克风",
-                    subtitle: "遥控器未就绪时使用其他收音设备",
-                    systemImage: "mic.circle"
-                ) {
-                    Button("打开设置") {
-                        model.openPermissionSettings(for: "microphone")
-                    }
-                    .controlSize(.small)
-                }
-            }
-        }
+        return model.isVirtualMicAvailable ? "kkMic 驱动已安装" : "尚未安装 kkMic 驱动"
     }
 }

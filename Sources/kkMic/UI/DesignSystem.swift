@@ -250,17 +250,20 @@ extension ToggleStyle where Self == AccentSwitchToggleStyle {
 struct LabeledRow<Content: View>: View {
     let label: String
     var subtitle: String? = nil
+    var subtitleColor: Color = .secondary
     var systemImage: String? = nil
     @ViewBuilder var content: () -> Content
 
     init(
         _ label: String,
         subtitle: String? = nil,
+        subtitleColor: Color = .secondary,
         systemImage: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.label = label
         self.subtitle = subtitle
+        self.subtitleColor = subtitleColor
         self.systemImage = systemImage
         self.content = content
     }
@@ -281,7 +284,7 @@ struct LabeledRow<Content: View>: View {
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(subtitleColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -293,24 +296,18 @@ struct LabeledRow<Content: View>: View {
     }
 }
 
-struct PageScaffold<HeaderAccessory: View, Content: View>: View {
-    let title: String
-    var subtitle: String? = nil
+struct PageScaffold<Content: View>: View {
     var scrollable: Bool = true
-    @ViewBuilder var headerAccessory: () -> HeaderAccessory
+    var padding: EdgeInsets = EdgeInsets(top: 18, leading: DS.s24, bottom: DS.s24, trailing: DS.s24)
     @ViewBuilder var content: () -> Content
 
     init(
-        title: String,
-        subtitle: String? = nil,
         scrollable: Bool = true,
-        @ViewBuilder headerAccessory: @escaping () -> HeaderAccessory,
+        padding: EdgeInsets = EdgeInsets(top: 18, leading: DS.s24, bottom: DS.s24, trailing: DS.s24),
         @ViewBuilder content: @escaping () -> Content
     ) {
-        self.title = title
-        self.subtitle = subtitle
         self.scrollable = scrollable
-        self.headerAccessory = headerAccessory
+        self.padding = padding
         self.content = content
     }
 
@@ -329,41 +326,10 @@ struct PageScaffold<HeaderAccessory: View, Content: View>: View {
     }
 
     private var innerBody: some View {
-        VStack(alignment: .leading, spacing: DS.s20) {
-            HStack(alignment: .center, spacing: DS.s16) {
-                VStack(alignment: .leading, spacing: DS.s4) {
-                    Text(title)
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(.primary)
-                    if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: DS.s12)
-                headerAccessory()
-            }
+        VStack(alignment: .leading, spacing: DS.s16) {
             content()
         }
-        .padding(DS.s24)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-}
-
-extension PageScaffold where HeaderAccessory == EmptyView {
-    init(
-        title: String,
-        subtitle: String? = nil,
-        scrollable: Bool = true,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.init(
-            title: title,
-            subtitle: subtitle,
-            scrollable: scrollable,
-            headerAccessory: { EmptyView() },
-            content: content
-        )
+        .padding(padding)
+        .frame(maxWidth: .infinity, maxHeight: scrollable ? nil : .infinity, alignment: .topLeading)
     }
 }

@@ -3,27 +3,80 @@ import VoiceSessions
 @testable import kkMic
 
 final class KeyboardSettingsTests: XCTestCase {
-    func testShortcutsPersistByIdentifierAndDisabledRemainsDisabled() throws {
+    func testShortcutsPersistByIdentifierAndWakeFollowsInputByDefault() throws {
         let suite = "local.kkmic.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = KeyboardSettings(defaults: defaults)
         let choices = InputShortcut.choices
-        XCTAssertEqual(first.wakeSelection(choices: choices), 0)
+
+        // Fresh install: input defaults to Fn, wake defaults to following input (Fn).
         XCTAssertEqual(first.inputSelection(choices: choices), 0)
-        XCTAssertNil(first.wakeDefinition())
         XCTAssertEqual(first.inputDefinition().keyName, "Fn")
-        first.saveWake(selection: 1, choices: choices)
+        XCTAssertTrue(first.isWakeFollowingInput)
+        XCTAssertEqual(first.wakeSelection(choices: choices), KeyboardSettings.followInputSelectionIndex)
+        XCTAssertEqual(first.wakeDefinition()?.keyName, "Fn")
+
+        // Changing input shortcut while following automatically updates wake definition.
         first.saveInput(selection: 2, choices: choices)
+        XCTAssertTrue(first.isWakeFollowingInput)
+        XCTAssertEqual(first.wakeDefinition()?.keyName, choices[2].helperKey)
+
+        // Manually selecting a specific wake key detaches from follow mode and persists by identifier.
+        let firstManualIndex = KeyboardSettings.firstChoiceSelectionIndex
+        first.saveWake(selection: firstManualIndex, choices: choices)
         let restored = KeyboardSettings(defaults: defaults)
-        XCTAssertEqual(restored.wakeSelection(choices: choices), 1)
+        XCTAssertFalse(restored.isWakeFollowingInput)
+        XCTAssertEqual(restored.wakeSelection(choices: choices), firstManualIndex)
         XCTAssertEqual(restored.inputSelection(choices: choices), 2)
         let reordered = Array(choices.reversed())
-        XCTAssertEqual(reordered[restored.wakeSelection(choices: reordered) - 1].helperKey, choices[0].helperKey)
+        XCTAssertEqual(
+            reordered[restored.wakeSelection(choices: reordered) - KeyboardSettings.firstChoiceSelectionIndex].helperKey,
+            choices[0].helperKey
+        )
         XCTAssertEqual(reordered[restored.inputSelection(choices: reordered)].helperKey, choices[2].helperKey)
-        restored.saveWake(selection: 0, choices: choices)
-        XCTAssertEqual(restored.wakeSelection(choices: choices), 0)
+
+        // Changing input again does NOT overwrite manually adjusted wake key.
+        restored.saveInput(selection: 3, choices: choices)
+        XCTAssertEqual(restored.wakeDefinition()?.keyName, choices[0].helperKey)
+
+        // Explicitly choosing disabled persists as disabled even across input changes.
+        restored.saveWake(selection: KeyboardSettings.disabledSelectionIndex, choices: choices)
+        XCTAssertFalse(restored.isWakeFollowingInput)
+        XCTAssertEqual(restored.wakeSelection(choices: choices), KeyboardSettings.disabledSelectionIndex)
         XCTAssertNil(restored.wakeDefinition())
+        restored.saveInput(selection: 1, choices: choices)
+        XCTAssertNil(restored.wakeDefinition())
+
+        // Switching wake back to follow re-syncs with current input shortcut.
+        restored.saveWake(selection: KeyboardSettings.followInputSelectionIndex, choices: choices)
+        XCTAssertTrue(restored.isWakeFollowingInput)
+        XCTAssertEqual(restored.wakeDefinition()?.keyName, choices[1].helperKey)
+    }
+
+    func testMigrateSameKeyWakeToFollowOnlyMigratesMatchingKeys() throws {
+        let sameSuite = "local.kkmic.tests.same.\(UUID().uuidString)"
+        let diffSuite = "local.kkmic.tests.diff.\(UUID().uuidString)"
+        let sameDefaults = try XCTUnwrap(UserDefaults(suiteName: sameSuite))
+        let diffDefaults = try XCTUnwrap(UserDefaults(suiteName: diffSuite))
+        defer {
+            sameDefaults.removePersistentDomain(forName: sameSuite)
+            diffDefaults.removePersistentDomain(forName: diffSuite)
+        }
+
+        sameDefaults.set("LeftControl", forKey: "inputShortcutKey")
+        sameDefaults.set("LeftControl", forKey: "keyboardWakeKey")
+        let sameSettings = KeyboardSettings(defaults: sameDefaults)
+        sameSettings.migrateSameKeyWakeToFollowIfNeeded()
+        XCTAssertTrue(sameSettings.isWakeFollowingInput)
+        XCTAssertEqual(sameSettings.wakeDefinition()?.keyName, "LeftControl")
+
+        diffDefaults.set("LeftControl", forKey: "inputShortcutKey")
+        diffDefaults.set("RightOption", forKey: "keyboardWakeKey")
+        let diffSettings = KeyboardSettings(defaults: diffDefaults)
+        diffSettings.migrateSameKeyWakeToFollowIfNeeded()
+        XCTAssertFalse(diffSettings.isWakeFollowingInput)
+        XCTAssertEqual(diffSettings.wakeDefinition()?.keyName, "RightOption")
     }
 
     func testKeyboardStatusIsIndependentOfDeviceStatus() {
@@ -56,14 +109,17 @@ extension KeyboardSettingsTests {
         settings.saveWakeDefinition(chord); settings.saveInputDefinition(chord)
         XCTAssertEqual(settings.wakeDefinition(), chord)
         XCTAssertEqual(settings.inputDefinition(), chord)
-        XCTAssertEqual(settings.wakeSelection(choices: InputShortcut.choices), InputShortcut.choices.count + 1)
+        XCTAssertEqual(
+            settings.wakeSelection(choices: InputShortcut.choices),
+            KeyboardSettings.customSelectionIndex(choicesCount: InputShortcut.choices.count)
+        )
         XCTAssertEqual(settings.inputSelection(choices: InputShortcut.choices), InputShortcut.choices.count)
         let invalid = try XCTUnwrap(ShortcutDefinition(keyName: "K"))
         settings.saveWakeDefinition(invalid)
         XCTAssertEqual(settings.wakeDefinition(), chord)
         defaults.set("shortcut:none:K", forKey: "keyboardWakeKey")
         XCTAssertNil(settings.wakeDefinition())
-        XCTAssertEqual(settings.wakeSelection(choices: InputShortcut.choices), 0)
+        XCTAssertEqual(settings.wakeSelection(choices: InputShortcut.choices), KeyboardSettings.disabledSelectionIndex)
     }
 
     func testLegacyPreferencesMigrationCopiesOnceAndPreservesExistingKeys() throws {

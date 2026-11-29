@@ -48,7 +48,7 @@ public struct DriverInstaller: Sendable {
         devicePresenceProvider: (@Sendable () -> Bool)? = nil,
         privilegedCommandRunner: @escaping @Sendable (String) async throws -> Void = DriverInstaller.runAdminShellCommand,
         backupTimestampProvider: @escaping @Sendable () -> String = DriverInstaller.defaultTimestampString,
-        postInstallWaitIterations: Int = 25
+        postInstallWaitIterations: Int = 60
     ) {
         self.destinationDirectoryURL = destinationDirectoryURL
         self.bundledDriverURLProvider = bundledDriverURLProvider
@@ -179,7 +179,7 @@ public struct DriverInstaller: Sendable {
                 if isDeviceAvailable {
                     break
                 }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(nanoseconds: 150_000_000)
             }
         }
     }

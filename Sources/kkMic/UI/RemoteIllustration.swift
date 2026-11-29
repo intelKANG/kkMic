@@ -23,6 +23,10 @@ struct RemoteIllustration: View {
     private static let bodyCenterX: CGFloat = 86
     private static let bodyTopY: CGFloat = 16
 
+    /// Normalized horizontal edges of the pill body (0...1) for clean connector gutter routing.
+    static let bodyLeftUnitX: CGFloat = (bodyCenterX - bodyWidth / 2) / canvasWidth
+    static let bodyRightUnitX: CGFloat = (bodyCenterX + bodyWidth / 2) / canvasWidth
+
     /// Normalized anchor points (in 0...1 unit coordinates of the RemoteIllustration view)
     /// for connector lines on the ButtonMappingsView page.
     static func anchorPoint(for id: String) -> UnitPoint {
@@ -70,8 +74,8 @@ struct RemoteIllustration: View {
         }
         .aspectRatio(Self.canvasWidth / Self.canvasHeight, contentMode: .fit)
         .frame(
-            width: compact ? 68 : 148,
-            height: compact ? 176 : 384
+            width: compact ? 68 : 162,
+            height: compact ? 176 : 420
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("遥控器")
