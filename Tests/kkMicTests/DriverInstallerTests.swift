@@ -2,7 +2,7 @@ import CoreAudio
 import Darwin
 import Foundation
 import XCTest
-@testable import KKvoice
+@testable import kkMic
 
 final class DriverInstallerTests: XCTestCase {
     private var tempRoot: URL!
@@ -10,7 +10,7 @@ final class DriverInstallerTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kkvoice-driver-installer-tests.\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("kkmic-driver-installer-tests.\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
     }
 
@@ -74,9 +74,15 @@ final class DriverInstallerTests: XCTestCase {
     }
 
     func testFreshInstallReinstallWithBackupAndUninstallInTempDirectory() async throws {
-        let sourceBundle = tempRoot.appendingPathComponent("Source/KKvoiceMic.driver", isDirectory: true)
+        let sourceBundle = tempRoot.appendingPathComponent("Source/kkMic.driver", isDirectory: true)
         let halDir = tempRoot.appendingPathComponent("HAL", isDirectory: true)
         try makeDummyDriverBundle(at: sourceBundle, marker: "v1-initial")
+
+        // Pre-populate legacy KKvoiceMic.driver and a legacy backup to ensure install removes them cleanly.
+        let legacyBundle = halDir.appendingPathComponent("KKvoiceMic.driver", isDirectory: true)
+        let legacyBackup = halDir.appendingPathComponent("KKvoiceMic.driver.previous-20261101000000", isDirectory: true)
+        try makeDummyDriverBundle(at: legacyBundle, marker: "legacy-v0")
+        try makeDummyDriverBundle(at: legacyBackup, marker: "legacy-backup")
 
         let devicePresent = AtomicBoolBox(false)
         let installer1 = DriverInstaller(
@@ -92,14 +98,18 @@ final class DriverInstallerTests: XCTestCase {
         )
 
         XCTAssertFalse(installer1.isBundleInstalled)
+        XCTAssertTrue(installer1.isLegacyBundleInstalled)
         XCTAssertFalse(installer1.isInstalled)
 
-        // 1. Fresh install into temp HAL directory
+        // 1. Fresh install into temp HAL directory also removes legacy KKvoiceMic.driver & backups
         try await installer1.install()
         XCTAssertTrue(installer1.isBundleInstalled)
+        XCTAssertFalse(installer1.isLegacyBundleInstalled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyBundle.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyBackup.path))
         XCTAssertTrue(installer1.isInstalled)
 
-        let installedExec = halDir.appendingPathComponent("KKvoiceMic.driver/Contents/MacOS/BlackHole")
+        let installedExec = halDir.appendingPathComponent("kkMic.driver/Contents/MacOS/BlackHole")
         let installedExecContent1 = try String(contentsOf: installedExec, encoding: .utf8)
         XCTAssertTrue(installedExecContent1.contains("v1-initial"))
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: installedExec.path))
@@ -123,7 +133,7 @@ final class DriverInstallerTests: XCTestCase {
         XCTAssertTrue(installer2.isInstalled)
 
         let backupExec = halDir.appendingPathComponent(
-            "KKvoiceMic.driver.previous-20261116190500/Contents/MacOS/BlackHole"
+            "kkMic.driver.previous-20261116190500/Contents/MacOS/BlackHole"
         )
         XCTAssertTrue(FileManager.default.fileExists(atPath: backupExec.path))
         let backupContent = try String(contentsOf: backupExec, encoding: .utf8)
@@ -132,7 +142,8 @@ final class DriverInstallerTests: XCTestCase {
         let installedExecContent2 = try String(contentsOf: installedExec, encoding: .utf8)
         XCTAssertTrue(installedExecContent2.contains("v2-reinstalled"))
 
-        // 3. Uninstall removes active bundle and cleans up any .previous* backups
+        // 3. Uninstall removes active bundle, .previous* backups, and any legacy KKvoiceMic.driver
+        try makeDummyDriverBundle(at: legacyBundle, marker: "legacy-stray")
         let uninstaller = DriverInstaller(
             destinationDirectoryURL: halDir,
             bundledDriverURLProvider: { sourceBundle },
@@ -145,13 +156,15 @@ final class DriverInstallerTests: XCTestCase {
         )
         try await uninstaller.uninstall()
         XCTAssertFalse(uninstaller.isBundleInstalled)
+        XCTAssertFalse(uninstaller.isLegacyBundleInstalled)
         XCTAssertFalse(uninstaller.isInstalled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: backupExec.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyBundle.path))
     }
 
     func testMissingBundledDriverThrowsBundledDriverNotFound() async {
         let halDir = tempRoot.appendingPathComponent("HAL", isDirectory: true)
-        let missingURL = tempRoot.appendingPathComponent("NonExistent/KKvoiceMic.driver", isDirectory: true)
+        let missingURL = tempRoot.appendingPathComponent("NonExistent/kkMic.driver", isDirectory: true)
         let installer = DriverInstaller(
             destinationDirectoryURL: halDir,
             bundledDriverURLProvider: { missingURL },
@@ -171,10 +184,12 @@ final class DriverInstallerTests: XCTestCase {
         }
     }
 
-    func testBuiltBlackHoleDriverExposesExpectedKKvoiceIdentityAndFormat() throws {
+    func testBuiltBlackHoleDriverExposesExpectedIdentityAndFormat() throws {
         guard let driverURL = DriverInstaller.defaultBundledDriverURL() else {
-            throw XCTSkip("KKvoiceMic.driver not built yet")
+            throw XCTSkip("kkMic.driver not built yet")
         }
+        XCTAssertEqual(DriverInstaller.readBundleIdentifier(in: driverURL), DriverInstaller.bundleIdentifier)
+        XCTAssertEqual(DriverInstaller.readBuildSource(in: driverURL), "ExistentialAudio/BlackHole@v0.6.1")
         let binaryPath = driverURL.appendingPathComponent("Contents/MacOS/BlackHole").path
         guard let handle = dlopen(binaryPath, RTLD_LOCAL | RTLD_LAZY) else {
             XCTFail("Failed to dlopen \(binaryPath): \(String(cString: dlerror()))")
@@ -264,9 +279,9 @@ final class DriverInstallerTests: XCTestCase {
             return cfStr as String
         }
 
-        XCTAssertEqual(readCFString(kObjectID_Device, kAudioObjectPropertyName), "KKvoice Mic")
-        XCTAssertEqual(readCFString(kObjectID_Device, kAudioDevicePropertyDeviceUID), "KKvoiceMi2ch_UID")
-        XCTAssertEqual(readCFString(kObjectID_Device, kAudioDevicePropertyModelUID), "KKvoiceMi2ch_ModelUID")
+        XCTAssertEqual(readCFString(kObjectID_Device, kAudioObjectPropertyName), "kkMic")
+        XCTAssertEqual(readCFString(kObjectID_Device, kAudioDevicePropertyDeviceUID), "kkMic2ch_UID")
+        XCTAssertEqual(readCFString(kObjectID_Device, kAudioDevicePropertyModelUID), "kkMic2ch_ModelUID")
 
         var transportAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyTransportType,

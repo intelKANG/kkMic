@@ -2,10 +2,11 @@ import AppKit
 import SwiftUI
 
 @main
-struct KKvoiceMain {
+struct kkMicMain {
     static func main() {
+        LegacyPreferencesMigrator.migrateIfNeeded()
         let application = NSApplication.shared
-        let delegate = KKvoiceAppDelegate()
+        let delegate = kkMicAppDelegate()
         application.delegate = delegate
         application.setActivationPolicy(.regular)
         application.run()
@@ -14,16 +15,20 @@ struct KKvoiceMain {
 }
 
 @MainActor
-final class KKvoiceAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model = AppModel()
     private var window: NSWindow!
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let appIcon = Self.loadAppIcon() {
+            NSApplication.shared.applicationIconImage = appIcon
+        }
+
         let root = NSMenuItem()
         let menu = NSMenu()
         menu.addItem(
-            withTitle: "退出 KKvoice",
+            withTitle: "退出 kkMic",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -43,7 +48,7 @@ final class KKvoiceAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         window.setContentSize(NSSize(width: 1000, height: 680))
         window.contentMinSize = NSSize(width: 980, height: 660)
         window.minSize = NSSize(width: 980, height: 660)
-        window.title = "KKvoice"
+        window.title = "kkMic"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
@@ -75,13 +80,24 @@ final class KKvoiceAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         model.updater.scheduleLaunchCheckIfNeeded(delaySeconds: 3.0)
     }
 
-    static func makeMenuBarTemplateImage() -> NSImage {
-        let bundled = Bundle.main.resourceURL?.appendingPathComponent("KKvoice-logo.png")
+    static func loadAppIcon() -> NSImage? {
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("kkMic.icns")
         let repoFallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Native/Assets/KKvoice-logo.png")
+            .appendingPathComponent("Native/Assets/kkMic.icns")
+        return bundled.flatMap { NSImage(contentsOf: $0) }
+            ?? NSImage(contentsOf: repoFallback)
+    }
+
+    static func makeMenuBarTemplateImage() -> NSImage {
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("kkMic-logo.png")
+        let repoFallback = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Native/Assets/kkMic-logo.png")
         let source = bundled.flatMap { NSImage(contentsOf: $0) }
             ?? NSImage(contentsOf: repoFallback)
             ?? NSImage(size: NSSize(width: 18, height: 18))
@@ -155,7 +171,7 @@ final class KKvoiceAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         item.button?.image = image
         item.button?.appearance = nil
         item.button?.contentTintColor = nil
-        item.button?.toolTip = "KKvoice"
+        item.button?.toolTip = "kkMic"
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked(_:))
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -177,7 +193,7 @@ final class KKvoiceAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             menu.addItem(batteryItem)
             menu.addItem(.separator())
         }
-        let show = NSMenuItem(title: "打开 KKvoice", action: #selector(showMainWindow), keyEquivalent: "")
+        let show = NSMenuItem(title: "打开 kkMic", action: #selector(showMainWindow), keyEquivalent: "")
         show.target = self
         menu.addItem(show)
         let checkUpdate = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
@@ -185,7 +201,7 @@ final class KKvoiceAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         menu.addItem(checkUpdate)
         menu.addItem(.separator())
         menu.addItem(
-            withTitle: "退出 KKvoice",
+            withTitle: "退出 kkMic",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

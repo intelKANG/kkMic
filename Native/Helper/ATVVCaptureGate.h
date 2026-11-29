@@ -1,5 +1,5 @@
-#ifndef KKVOICE_ATVV_CAPTURE_GATE_H
-#define KKVOICE_ATVV_CAPTURE_GATE_H
+#ifndef KKMIC_ATVV_CAPTURE_GATE_H
+#define KKMIC_ATVV_CAPTURE_GATE_H
 #include <stdbool.h>
 #include <stdint.h>
 

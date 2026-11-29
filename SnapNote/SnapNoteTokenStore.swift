@@ -68,7 +68,7 @@ public struct SnapNoteSystemKeychain: SnapNoteKeychainBackend {
 
 /// A dedicated local Keychain item. Never stores tokens in UserDefaults or files.
 public struct SnapNoteTokenStore: Sendable {
-    public static let service = "local.kkvoice.snapnote"
+    public static let service = "local.kkmic.snapnote"
     public static let account = "bearer-token"
     private let backend: SnapNoteKeychainBackend
     public init(backend: SnapNoteKeychainBackend = SnapNoteSystemKeychain()) { self.backend = backend }

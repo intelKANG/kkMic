@@ -56,7 +56,7 @@ public actor SnapNoteMCPClient: SnapNoteService {
     }
 
     private func performInitialization() async throws {
-        let response = try await request(method: "initialize", params: ["protocolVersion":"2025-06-18", "capabilities":[:], "clientInfo":["name":"KKvoice", "version":"0.1"]], isInitialization: true, notification: false)
+        let response = try await request(method: "initialize", params: ["protocolVersion":"2025-06-18", "capabilities":[:], "clientInfo":["name":"kkMic", "version":"0.1"]], isInitialization: true, notification: false)
         guard let result = response?["result"] as? [String: Any], let version = result["protocolVersion"] as? String, !version.isEmpty else {
             throw SnapNoteError.protocolError
         }

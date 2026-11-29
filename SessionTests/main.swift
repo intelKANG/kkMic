@@ -81,7 +81,7 @@ do {
     expect(s.cancel().isEmpty, "duplicate cancellation")
     s.didStop(b); expect(s.phase == .idle, "disconnect cleanup")
 }
-print("PASS: KKvoice session state machine")
+print("PASS: kkMic session state machine")
 
 // Left Control uses explicit left keycode and correctly releases modifier.
 do {

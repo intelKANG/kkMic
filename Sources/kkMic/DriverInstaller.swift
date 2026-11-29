@@ -10,7 +10,7 @@ public enum DriverInstallerError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .bundledDriverNotFound:
-            return "未找到内置的 KKvoice Mic 驱动，请重新下载完整应用。"
+            return "未找到内置的 kkMic 驱动，请重新下载完整应用。"
         case .userCancelled:
             return "已取消管理员授权。"
         case .executionFailed(let message):
@@ -21,10 +21,13 @@ public enum DriverInstallerError: LocalizedError, Equatable {
 }
 
 public struct DriverInstaller: Sendable {
-    public static let driverBundleName = "KKvoiceMic.driver"
+    public static let driverBundleName = "kkMic.driver"
+    public static let legacyDriverBundleName = "KKvoiceMic.driver"
+    public static let bundleIdentifier = "local.kkmic.driver"
+    public static let buildSourceKey = "kkMicBuildSource"
     public static let executableRelativePath = "Contents/MacOS/BlackHole"
-    public static let deviceUID = "KKvoiceMi2ch_UID"
-    public static let deviceName = "KKvoice Mic"
+    public static let deviceUID = "kkMic2ch_UID"
+    public static let deviceName = "kkMic"
     public static let defaultDestinationDirectoryURL = URL(
         fileURLWithPath: "/Library/Audio/Plug-Ins/HAL",
         isDirectory: true
@@ -59,6 +62,10 @@ public struct DriverInstaller: Sendable {
         destinationDirectoryURL.appendingPathComponent(Self.driverBundleName, isDirectory: true)
     }
 
+    public var legacyDestinationURL: URL {
+        destinationDirectoryURL.appendingPathComponent(Self.legacyDriverBundleName, isDirectory: true)
+    }
+
     public var bundledDriverURL: URL? {
         bundledDriverURLProvider()
     }
@@ -66,6 +73,10 @@ public struct DriverInstaller: Sendable {
     public var isBundleInstalled: Bool {
         let executableURL = destinationURL.appendingPathComponent(Self.executableRelativePath)
         return FileManager.default.isExecutableFile(atPath: executableURL.path)
+    }
+
+    public var isLegacyBundleInstalled: Bool {
+        FileManager.default.fileExists(atPath: legacyDestinationURL.path)
     }
 
     public var isDeviceAvailable: Bool {
@@ -78,7 +89,7 @@ public struct DriverInstaller: Sendable {
         return isBundleInstalled
     }
 
-    /// Returns true when the KKvoiceMic.driver bundle is installed and the KKvoiceMi2ch_UID virtual mic is available.
+    /// Returns true when the kkMic.driver bundle is installed and the kkMic2ch_UID virtual mic is available.
     public var isInstalled: Bool {
         isBundleInstalled && isDeviceAvailable
     }
@@ -91,12 +102,28 @@ public struct DriverInstaller: Sendable {
         shared.isBundleInstalled
     }
 
+    public static var isLegacyBundleInstalled: Bool {
+        shared.isLegacyBundleInstalled
+    }
+
     public static var isDeviceAvailable: Bool {
         shared.isDeviceAvailable
     }
 
     public static var bundledDriverURL: URL? {
         shared.bundledDriverURL
+    }
+
+    public static func readBundleIdentifier(in bundleURL: URL) -> String? {
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        let plist = NSDictionary(contentsOf: plistURL) as? [String: Any]
+        return plist?["CFBundleIdentifier"] as? String
+    }
+
+    public static func readBuildSource(in bundleURL: URL) -> String? {
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        let plist = NSDictionary(contentsOf: plistURL) as? [String: Any]
+        return plist?[buildSourceKey] as? String
     }
 
     public static func install() async throws {
@@ -114,7 +141,7 @@ public struct DriverInstaller: Sendable {
         }
 
         let stageRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kkvoice-driver.\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("kkmic-driver.\(UUID().uuidString)", isDirectory: true)
         let stagedDriverURL = stageRoot.appendingPathComponent(Self.driverBundleName, isDirectory: true)
 
         try FileManager.default.createDirectory(
@@ -182,13 +209,16 @@ public struct DriverInstaller: Sendable {
 
     private var hasAnyInstalledOrBackupBundles: Bool {
         let fm = FileManager.default
-        if fm.fileExists(atPath: destinationURL.path) {
+        if fm.fileExists(atPath: destinationURL.path) || fm.fileExists(atPath: legacyDestinationURL.path) {
             return true
         }
         guard let entries = try? fm.contentsOfDirectory(atPath: destinationDirectoryURL.path) else {
             return false
         }
-        return entries.contains { $0.hasPrefix("\(Self.driverBundleName).previous") }
+        return entries.contains {
+            $0.hasPrefix("\(Self.driverBundleName).previous")
+                || $0.hasPrefix("\(Self.legacyDriverBundleName).previous")
+        }
     }
 
     // MARK: - Command Builders
@@ -216,6 +246,8 @@ public struct DriverInstaller: Sendable {
         let dest = shellSingleQuoted(destinationPath)
         let backup = shellSingleQuoted(backupPath)
         let executable = shellSingleQuoted((destinationPath as NSString).appendingPathComponent(executableRelativePath))
+        let legacyDest = shellSingleQuoted((destinationDirectoryPath as NSString).appendingPathComponent(legacyDriverBundleName))
+        let legacyBackupPattern = shellSingleQuoted("\(legacyDriverBundleName).previous*")
 
         var steps: [String] = [
             "/bin/mkdir -p \(destDir)",
@@ -229,6 +261,10 @@ public struct DriverInstaller: Sendable {
         steps.append("/usr/bin/find \(dest) -type d -exec /bin/chmod 755 {} \\;")
         steps.append("/usr/bin/find \(dest) -type f -exec /bin/chmod 644 {} \\;")
         steps.append("/bin/chmod 755 \(executable)")
+
+        // Automatically remove legacy KKvoiceMic.driver so users never end up with duplicate virtual mics.
+        steps.append("/bin/rm -rf \(legacyDest)")
+        steps.append("if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(legacyBackupPattern) -exec /bin/rm -rf {} +; fi")
 
         if restartCoreAudio {
             steps.append("(/usr/bin/killall -9 coreaudiod || /usr/bin/killall coreaudiod || true)")
@@ -245,9 +281,13 @@ public struct DriverInstaller: Sendable {
         let destDir = shellSingleQuoted(destinationDirectoryPath)
         let dest = shellSingleQuoted(destinationPath)
         let backupPattern = shellSingleQuoted("\(driverBundleName).previous*")
+        let legacyDest = shellSingleQuoted((destinationDirectoryPath as NSString).appendingPathComponent(legacyDriverBundleName))
+        let legacyBackupPattern = shellSingleQuoted("\(legacyDriverBundleName).previous*")
         var steps: [String] = [
             "/bin/rm -rf \(dest)",
-            "if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(backupPattern) -exec /bin/rm -rf {} +; fi"
+            "if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(backupPattern) -exec /bin/rm -rf {} +; fi",
+            "/bin/rm -rf \(legacyDest)",
+            "if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(legacyBackupPattern) -exec /bin/rm -rf {} +; fi"
         ]
         if restartCoreAudio {
             steps.append("(/usr/bin/killall -9 coreaudiod || /usr/bin/killall coreaudiod || true)")
@@ -273,7 +313,7 @@ public struct DriverInstaller: Sendable {
             .deletingLastPathComponent()
 
         let candidates = [
-            repoRoot.appendingPathComponent("dist/KKvoice.app/Contents/Resources/\(driverBundleName)", isDirectory: true),
+            repoRoot.appendingPathComponent("dist/kkMic.app/Contents/Resources/\(driverBundleName)", isDirectory: true),
             repoRoot.appendingPathComponent(".build/\(driverBundleName)", isDirectory: true)
         ]
 

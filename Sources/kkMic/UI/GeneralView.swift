@@ -173,13 +173,13 @@ struct GeneralView: View {
                         }
                     } else {
                         HStack(spacing: DS.s8) {
-                            Button(model.isKKvoiceMicAvailable ? "重新安装驱动" : "安装 KKvoice Mic") {
+                            Button(model.isVirtualMicAvailable ? "重新安装驱动" : "安装 kkMic") {
                                 model.installDriver(reinstall: true)
                             }
                             .controlSize(.small)
                             .disabled(model.isControlsLocked)
 
-                            if model.isKKvoiceMicAvailable || DriverInstaller.isBundleInstalled {
+                            if model.isVirtualMicAvailable || DriverInstaller.isBundleInstalled || DriverInstaller.isLegacyBundleInstalled {
                                 Button("卸载驱动") {
                                     model.promptUninstallDialog()
                                 }
@@ -193,14 +193,14 @@ struct GeneralView: View {
                 CardDivider()
 
                 LabeledRow(
-                    "完全卸载 KKvoice",
+                    "完全卸载 kkMic",
                     subtitle: "移除虚拟麦克风驱动、清理配置并将应用移至废纸篓",
                     systemImage: "trash"
                 ) {
                     Button(role: .destructive) {
                         model.promptUninstallDialog()
                     } label: {
-                        Text("卸载 KKvoice…")
+                        Text("卸载 kkMic…")
                             .foregroundStyle(.red)
                     }
                     .controlSize(.small)
@@ -266,7 +266,7 @@ struct GeneralView: View {
         if let msg = model.driverInstallMessage {
             return msg
         }
-        return model.isKKvoiceMicAvailable ? "KKvoice Mic 已安装" : "尚未安装 KKvoice Mic"
+        return model.isVirtualMicAvailable ? "kkMic 已安装" : "尚未安装 kkMic"
     }
 
     private var permissionsCard: some View {
@@ -277,7 +277,7 @@ struct GeneralView: View {
                 CardDivider()
 
                 LabeledRow(
-                    "辅助功能",
+                    AppModel.accessibilityPermissionName,
                     subtitle: "发送快捷键与监听唤醒键",
                     systemImage: "figure.wave.circle"
                 ) {

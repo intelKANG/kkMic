@@ -12,26 +12,33 @@ if [[ -z "$dev_id" ]]; then
 fi
 
 profile="${NOTARY_PROFILE:-AppleNotary}"
-if ! xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
-  if xcrun notarytool history --keychain-profile "KKvoiceNotary" >/dev/null 2>&1; then
-    profile="KKvoiceNotary"
-  else
-    print -u2 "Error: 未找到 notarytool 凭据配置 '$profile'。"
-    print -u2 "请先执行一次："
-    print -u2 "  xcrun notarytool store-credentials \"AppleNotary\" --apple-id \"你的AppleID\" --team-id \"AR7E4MUM8B\" --password \"App专用密码\""
-    exit 1
-  fi
+keychain_args=()
+if xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
+  keychain_args=()
+elif xcrun notarytool history --keychain-profile "$profile" --keychain "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
+  keychain_args=(--keychain "$HOME/Library/Keychains/login.keychain-db")
+elif xcrun notarytool history --keychain-profile "kkMicNotary" >/dev/null 2>&1; then
+  profile="kkMicNotary"
+  keychain_args=()
+elif xcrun notarytool history --keychain-profile "KKvoiceNotary" >/dev/null 2>&1; then
+  profile="KKvoiceNotary"
+  keychain_args=()
+else
+  print -u2 "Error: 未找到 notarytool 凭据配置 '$profile'。"
+  print -u2 "请先执行一次："
+  print -u2 "  xcrun notarytool store-credentials \"AppleNotary\" --keychain ~/Library/Keychains/login.keychain-db --apple-id \"你的AppleID\" --team-id \"AR7E4MUM8B\" --password \"App专用密码\""
+  exit 1
 fi
 
 CODESIGN_IDENTITY="$dev_id" CODESIGN_TIMESTAMP=1 "$root/Scripts/build-app.sh"
 
-app="$root/dist/KKvoice.app"
-zip_path="$root/dist/KKvoice.app.zip"
+app="$root/dist/kkMic.app"
+zip_path="$root/dist/kkMic.app.zip"
 /bin/rm -f "$zip_path"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip_path"
 
 print "Submitting $zip_path to Apple Notarization..."
-xcrun notarytool submit "$zip_path" --keychain-profile "$profile" --wait
+xcrun notarytool submit "$zip_path" --keychain-profile "$profile" "${keychain_args[@]}" --wait
 
 print "Stapling notarization ticket to $app..."
 xcrun stapler staple "$app"

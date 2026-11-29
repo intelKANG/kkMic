@@ -190,10 +190,10 @@ struct ConnectionView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(!model.canConnect)
-                    .help(!model.isKKvoiceMicAvailable ? "请先安装 KKvoice Mic" : "连接遥控器")
+                    .help(!model.isVirtualMicAvailable ? "请先安装 kkMic" : "连接遥控器")
 
-                    if !model.isKKvoiceMicAvailable {
-                        Text("需先安装 KKvoice Mic 才可连接")
+                    if !model.isVirtualMicAvailable {
+                        Text("需先安装 kkMic 才可连接")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
@@ -327,7 +327,7 @@ struct ConnectionView: View {
                 return "需输入监控"
             }
             if perm == "accessibility" {
-                return "需辅助功能"
+                return "需\(AppModel.accessibilityPermissionName)"
             }
         }
         if model.hidConnected {
@@ -645,13 +645,13 @@ struct ConnectionView: View {
                     .frame(width: Self.controlColumnWidth, alignment: .trailing)
                 }
 
-                if !model.isKKvoiceMicAvailable {
+                if !model.isVirtualMicAvailable {
                     HStack(alignment: .center, spacing: DS.s12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("需要安装 KKvoice Mic")
+                            Text("需要安装 kkMic")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.primary)
                             if let err = model.driverInstallError {
@@ -677,7 +677,7 @@ struct ConnectionView: View {
                                     .foregroundStyle(.secondary)
                             }
                         } else {
-                            Button("安装 KKvoice Mic") {
+                            Button("安装 kkMic") {
                                 model.installDriver(reinstall: false)
                             }
                             .buttonStyle(.borderedProminent)
@@ -805,7 +805,7 @@ struct ConnectionView: View {
                         .font(.caption)
                         .foregroundStyle(Color.accentColor)
 
-                    Text("请在输入法中将麦克风选为「KKvoice Mic」（停用或卸载后改回「系统默认」），并开启「免按 / 启动语音输入」模式。")
+                    Text("请在输入法中将麦克风选为「kkMic」（停用或卸载后改回「系统默认」），并开启「免按 / 启动语音输入」模式。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -891,14 +891,14 @@ private struct IMEOnboardingGuideSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 guideSection(
                     step: "1",
-                    title: "将输入法麦克风设为「KKvoice Mic」",
-                    detail: "在豆包输入法 / 微信输入法 / Vokie / Typeless 的设置中，将麦克风设备选择为「KKvoice Mic」。若日后停用或卸载 KKvoice，请手动改回「系统默认」。"
+                    title: "将输入法麦克风设为「kkMic」",
+                    detail: "在豆包输入法 / 微信输入法 / Vokie / Typeless 的设置中，将麦克风设备选择为「kkMic」。若日后停用或卸载 kkMic，请手动改回「系统默认」。"
                 )
 
                 guideSection(
                     step: "2",
                     title: "开启各输入法的「免按 / 免提」模式",
-                    detail: "只需在输入法中开启下方模式，KKvoice 会自动让遥控器同时支持「短按一下切换」与「按住说话、松开结束」两种按法："
+                    detail: "只需在输入法中开启下方模式，kkMic 会自动让遥控器同时支持「短按一下切换」与「按住说话、松开结束」两种按法："
                 )
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -933,7 +933,7 @@ private struct IMEOnboardingGuideSheet: View {
                 guideSection(
                     step: "3",
                     title: "核对触发快捷键",
-                    detail: "确保 KKvoice「连接」页中的「语音软件快捷键」与你在输入法内设置的快捷键一致（默认为 Fn）。「键盘触发键（可选）」默认关闭，完成输入法设置后可按需开启。"
+                    detail: "确保 kkMic「连接」页中的「语音软件快捷键」与你在输入法内设置的快捷键一致（默认为 Fn）。「键盘触发键（可选）」默认关闭，完成输入法设置后可按需开启。"
                 )
             }
 

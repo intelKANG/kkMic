@@ -2,8 +2,7 @@
 dist/
 .DS_Store
 .swiftpm/
-.build/KKvoiceMic.driver/
-.build/KKvoiceMic.failed.driver/
-.build/KKvoiceRemoteHelper.app/
-dist/
+.build/kkMic.driver/
+.build/kkMic.failed.driver/
+.build/kkMicRemoteHelper.app/
 *.xcuserstate

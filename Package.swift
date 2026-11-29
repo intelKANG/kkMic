@@ -2,14 +2,14 @@
 import PackageDescription
 
 let package = Package(
-    name: "KKvoice",
+    name: "kkMic",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "KKvoice", targets: ["KKvoice"])],
+    products: [.executable(name: "kkMic", targets: ["kkMic"])],
     targets: [
         .target(name: "VoiceSessions", path: "Session"),
         .target(name: "RemoteAudio", path: "Audio"),
         .target(name: "SnapNote", path: "SnapNote", exclude: ["INTEGRATION.md"]),
-        .executableTarget(name: "KKvoice", dependencies: ["VoiceSessions", "RemoteAudio", "SnapNote"], path: "Sources/KKvoice"),
-        .testTarget(name: "KKvoiceTests", dependencies: ["KKvoice", "VoiceSessions", "RemoteAudio"], path: "Tests/KKvoiceTests")
+        .executableTarget(name: "kkMic", dependencies: ["VoiceSessions", "RemoteAudio", "SnapNote"], path: "Sources/kkMic"),
+        .testTarget(name: "kkMicTests", dependencies: ["kkMic", "VoiceSessions", "RemoteAudio"], path: "Tests/kkMicTests")
     ]
 )

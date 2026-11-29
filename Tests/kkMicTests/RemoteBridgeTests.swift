@@ -1,5 +1,5 @@
 import XCTest
-@testable import KKvoice
+@testable import kkMic
 
 final class RemoteBridgeTests: XCTestCase {
     func testDecoderHandlesPartialMultipleAndMalformedLines() {

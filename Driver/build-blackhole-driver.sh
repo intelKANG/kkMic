@@ -5,12 +5,12 @@ root="${0:A:h:h}"
 BLACKHOLE_TAG="${BLACKHOLE_TAG:-v0.6.1}"
 BLACKHOLE_VERSION="${BLACKHOLE_TAG#v}"
 BLACKHOLE_REPO="https://github.com/ExistentialAudio/BlackHole.git"
-BUNDLE_ID="local.kkvoice.mic.driver"
-PLUGIN_FACTORY_UUID="813EAA21-8D32-4A84-86D7-5C8C68D8F078"
+BUNDLE_ID="local.kkmic.driver"
+PLUGIN_FACTORY_UUID="424A1E04-7A94-4D48-A4BF-F4D4243B23F0"
 
 src_dir="$root/.build/BlackHole"
 build_dir="$root/.build/blackhole-build"
-output="$root/.build/KKvoiceMic.driver"
+output="$root/.build/kkMic.driver"
 
 resolve_codesign_identity() {
   if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
@@ -31,7 +31,7 @@ resolve_codesign_identity() {
 }
 
 if ! command -v xcodebuild >/dev/null 2>&1 || ! xcodebuild -version >/dev/null 2>&1; then
-  print -u2 "Error: full Xcode (xcodebuild) is required to build KKvoiceMic.driver from BlackHole source."
+  print -u2 "Error: full Xcode (xcodebuild) is required to build kkMic.driver from BlackHole source."
   print -u2 "Command Line Tools alone cannot build Xcode bundle targets. Select Xcode with: sudo xcode-select -s /Applications/Xcode.app"
   exit 1
 fi
@@ -81,7 +81,7 @@ if [[ ! -d "$src_dir/BlackHole.xcodeproj" ]] || [[ "$(tr -d '[:space:]' < "$src_
 fi
 
 # Patch TransportType from kAudioDeviceTransportTypeVirtual ('virt') to kAudioDeviceTransportTypeUSB ('usb ')
-# so AVCaptureDevice-based speech apps (e.g. Doubao Input Method) discover KKvoice Mic as a selectable microphone.
+# so AVCaptureDevice-based speech apps (e.g. Doubao Input Method) discover kkMic as a selectable microphone.
 blackhole_c="$src_dir/BlackHole/BlackHole.c"
 if grep -q "kAudioDeviceTransportTypeVirtual" "$blackhole_c"; then
   /usr/bin/sed -i '' 's/kAudioDeviceTransportTypeVirtual/kAudioDeviceTransportTypeUSB/g' "$blackhole_c"
@@ -93,7 +93,7 @@ grep -q "kAudioDeviceTransportTypeUSB" "$blackhole_c" || {
 
 /bin/rm -rf "$build_dir" "$output"
 
-print "Building KKvoiceMic.driver from BlackHole $BLACKHOLE_TAG..."
+print "Building kkMic.driver from BlackHole $BLACKHOLE_TAG..."
 xcodebuild \
   -project "$src_dir/BlackHole.xcodeproj" \
   -target BlackHole \
@@ -104,7 +104,7 @@ xcodebuild \
   CONFIGURATION_BUILD_DIR="$build_dir" \
   PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
   CODE_SIGNING_ALLOWED=NO \
-  GCC_PREPROCESSOR_DEFINITIONS='$(inherited) DEBUG=0 kNumber_Of_Channels=2 kSampleRates=48000 kPlugIn_BundleID=\"local.kkvoice.mic.driver\" kDriver_Name=\"KKvoiceMi\" kDevice_Name=\"KKvoice\ Mic\" kDevice2_Name=\"KKvoice\ Mic\ 2\"' \
+  GCC_PREPROCESSOR_DEFINITIONS='$(inherited) DEBUG=0 kNumber_Of_Channels=2 kSampleRates=48000 kPlugIn_BundleID=\"local.kkmic.driver\" kDriver_Name=\"kkMic\" kDevice_Name=\"kkMic\" kDevice2_Name=\"kkMic\ 2\"' \
   >/dev/null
 
 ditto "$build_dir/BlackHole.driver" "$output"
@@ -112,13 +112,13 @@ ditto "$build_dir/BlackHole.driver" "$output"
 
 plist="$output/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleName KKvoice Mic" "$plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleName kkMic" "$plist"
 /usr/libexec/PlistBuddy -c "Delete :CFPlugInFactories:e395c745-4eea-4d94-bb92-46224221047c" "$plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Delete :CFPlugInFactories:$PLUGIN_FACTORY_UUID" "$plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :CFPlugInFactories:$PLUGIN_FACTORY_UUID string BlackHole_Create" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFPlugInTypes:443ABAB8-E7B3-491A-B985-BEB9187030DB:0 $PLUGIN_FACTORY_UUID" "$plist"
-/usr/libexec/PlistBuddy -c "Delete :KKvoiceBuildSource" "$plist" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :KKvoiceBuildSource string ExistentialAudio/BlackHole@${BLACKHOLE_TAG}" "$plist"
+/usr/libexec/PlistBuddy -c "Delete :kkMicBuildSource" "$plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :kkMicBuildSource string ExistentialAudio/BlackHole@${BLACKHOLE_TAG}" "$plist"
 
 if [[ -f "$root/Driver/LICENSES/BlackHole-GPL-3.0.txt" ]]; then
   cp "$root/Driver/LICENSES/BlackHole-GPL-3.0.txt" "$output/Contents/Resources/LICENSE"

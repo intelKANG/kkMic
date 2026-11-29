@@ -1,5 +1,5 @@
-#ifndef KKVOICE_MODIFIER_EDGES_H
-#define KKVOICE_MODIFIER_EDGES_H
+#ifndef KKMIC_MODIFIER_EDGES_H
+#define KKMIC_MODIFIER_EDGES_H
 #include <stdbool.h>
 #include <stdint.h>
 

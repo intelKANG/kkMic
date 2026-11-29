@@ -1,7 +1,7 @@
 import XCTest
 import CoreAudio
 import RemoteAudio
-@testable import KKvoice
+@testable import kkMic
 
 private final class MockOutput: RemoteAudioOutput {
     var selectedUID: String?
@@ -62,7 +62,12 @@ final class AudioSourceRouterTests: XCTestCase {
             name: "Shure MV7",
             transportType: kAudioDeviceTransportTypeUSB
         )
-        let kkvoiceVirtual = KKAudioInputDevice(
+        let kkMicVirtual = KKAudioInputDevice(
+            uid: "kkMic2ch_UID",
+            name: "kkMic",
+            transportType: kAudioDeviceTransportTypeUSB
+        )
+        let legacyVirtual = KKAudioInputDevice(
             uid: "KKvoiceMi2ch_UID",
             name: "KKvoice Mic",
             transportType: kAudioDeviceTransportTypeVirtual
@@ -73,13 +78,19 @@ final class AudioSourceRouterTests: XCTestCase {
             transportType: kAudioDeviceTransportTypeVirtual
         )
 
-        // When system default is KKvoice Mic, "系统默认" must fall back to built-in mic.
-        let resolvedWhenDefaultIsKKvoice = KKInputDeviceCatalog.resolve(
+        // Both new kkMic and legacy virtual loopback drivers must be excluded from physical Mac mic fallback.
+        XCTAssertTrue(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "kkMic2ch_UID", name: "kkMic", transportType: kAudioDeviceTransportTypeUSB))
+        XCTAssertTrue(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "KKvoiceMi2ch_UID", name: "KKvoice Mic"))
+        XCTAssertTrue(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "MiRemoteV2ch_UID", name: "MiRemote"))
+        XCTAssertTrue(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "vRemoteDr2ch_UID", name: "vRemote"))
+
+        // When system default is kkMic, "系统默认" must fall back to built-in mic.
+        let resolvedWhenDefaultIsVirtualMic = KKInputDeviceCatalog.resolve(
             selectedUID: "",
-            available: [externalUSB, builtIn, kkvoiceVirtual, blackHoleVirtual],
-            systemDefaultUID: "KKvoiceMi2ch_UID"
+            available: [externalUSB, builtIn, kkMicVirtual, legacyVirtual, blackHoleVirtual],
+            systemDefaultUID: "kkMic2ch_UID"
         )
-        XCTAssertEqual(resolvedWhenDefaultIsKKvoice, builtIn)
+        XCTAssertEqual(resolvedWhenDefaultIsVirtualMic, builtIn)
 
         // When system default is a physical USB mic, "系统默认" follows it.
         let resolvedWhenDefaultIsUSB = KKInputDeviceCatalog.resolve(
@@ -119,7 +130,7 @@ final class AudioSourceRouterTests: XCTestCase {
     }
 
     func testRouterPersistsMacMicSelectionAndRoutesPerSessionWithoutHotSwap() throws {
-        let suiteName = "local.kkvoice.routertests.\(UUID().uuidString)"
+        let suiteName = "local.kkmic.routertests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -165,13 +176,13 @@ final class AudioSourceRouterTests: XCTestCase {
         XCTAssertNil(output.selectedUID)
         XCTAssertNil(router.currentSource)
 
-        // Start session when remote is NOT ready -> opens USB-Mic-1 and KKvoiceMi2ch_UID.
+        // Start session when remote is NOT ready -> opens USB-Mic-1 and kkMic2ch_UID.
         let s1 = UUID()
-        let src1 = try router.beginSession(session: s1, virtualDeviceUID: "KKvoiceMi2ch_UID", remoteReady: false)
+        let src1 = try router.beginSession(session: s1, virtualDeviceUID: "kkMic2ch_UID", remoteReady: false)
         XCTAssertEqual(src1, .mac(uid: "USB-Mic-1", name: "USB 麦克风"))
         XCTAssertEqual(router.currentSource, src1)
         XCTAssertEqual(input.startedUID, "USB-Mic-1")
-        XCTAssertEqual(output.selectedUID, "KKvoiceMi2ch_UID")
+        XCTAssertEqual(output.selectedUID, "kkMic2ch_UID")
 
         // End session -> closes and releases both devices.
         _ = router.endSession(session: s1)
@@ -181,18 +192,18 @@ final class AudioSourceRouterTests: XCTestCase {
 
         // Start session when remote IS ready -> uses remote path, never opens Mac mic.
         let s2 = UUID()
-        let src2 = try router.beginSession(session: s2, virtualDeviceUID: "KKvoiceMi2ch_UID", remoteReady: true)
+        let src2 = try router.beginSession(session: s2, virtualDeviceUID: "kkMic2ch_UID", remoteReady: true)
         XCTAssertEqual(src2, .remote)
         XCTAssertEqual(router.currentSource, .remote)
         XCTAssertNil(input.startedUID)
-        XCTAssertEqual(output.selectedUID, "KKvoiceMi2ch_UID")
+        XCTAssertEqual(output.selectedUID, "kkMic2ch_UID")
         _ = router.endSession(session: s2)
         XCTAssertNil(router.currentSource)
 
         // Denied permission -> throws 需要麦克风权限 without opening devices.
         permissionStatus = .denied
         XCTAssertThrowsError(
-            try router.beginSession(session: UUID(), virtualDeviceUID: "KKvoiceMi2ch_UID", remoteReady: false)
+            try router.beginSession(session: UUID(), virtualDeviceUID: "kkMic2ch_UID", remoteReady: false)
         ) { error in
             XCTAssertEqual(error.localizedDescription, "需要麦克风权限")
         }
@@ -217,7 +228,7 @@ final class AudioSourceRouterTests: XCTestCase {
         // When permissionRequest returns false, session stops cleanly and notifies onPermissionDenied.
         let deniedSession = try macSource.start(
             inputDeviceUID: "BuiltInMicrophoneDevice",
-            outputDeviceUID: "KKvoiceMi2ch_UID",
+            outputDeviceUID: "kkMic2ch_UID",
             onPermissionDenied: { deniedCallbackCount += 1 }
         )
         XCTAssertEqual(deniedCallbackCount, 1)
@@ -229,20 +240,20 @@ final class AudioSourceRouterTests: XCTestCase {
         grantedResult = true
         let allowedSession = try macSource.start(
             inputDeviceUID: "BuiltInMicrophoneDevice",
-            outputDeviceUID: "KKvoiceMi2ch_UID",
+            outputDeviceUID: "kkMic2ch_UID",
             onPermissionDenied: { deniedCallbackCount += 1 }
         )
         XCTAssertEqual(deniedCallbackCount, 1)
         XCTAssertEqual(input.startedUID, "BuiltInMicrophoneDevice")
-        XCTAssertEqual(output.selectedUID, "KKvoiceMi2ch_UID")
+        XCTAssertEqual(output.selectedUID, "kkMic2ch_UID")
         XCTAssertTrue(macSource.stop(session: allowedSession))
 
-        // Hardened Runtime requires com.apple.security.device.audio-input so macOS tccd registers KKvoice in System Settings -> Microphone.
+        // Hardened Runtime requires com.apple.security.device.audio-input so macOS tccd registers kkMic in System Settings -> Microphone.
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let appEntitlementsURL = repoRoot.appendingPathComponent("Native/KKvoice.entitlements")
+        let appEntitlementsURL = repoRoot.appendingPathComponent("Native/kkMic.entitlements")
         let appEntitlements = NSDictionary(contentsOf: appEntitlementsURL) as? [String: Any]
         XCTAssertEqual(appEntitlements?["com.apple.security.device.audio-input"] as? Bool, true)
     }

@@ -1,5 +1,5 @@
 import XCTest
-@testable import KKvoice
+@testable import kkMic
 
 final class ButtonMappingsTests: XCTestCase {
     func testDefaultsCoverAllButtonsAndSwitcherOverride() {
@@ -51,7 +51,7 @@ final class ButtonMappingsTests: XCTestCase {
     }
 
     func testPersistenceAndCorruptionFallback() throws {
-        let suite = "local.kkvoice.test.\(UUID().uuidString)"
+        let suite = "local.kkmic.test.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ButtonMappingStore(defaults: defaults)
@@ -78,7 +78,7 @@ final class ButtonMappingsTests: XCTestCase {
     }
 
     func testLongPressAndShortPressRoutingAndPersistence() throws {
-        let suite = "local.kkvoice.longpress.\(UUID().uuidString)"
+        let suite = "local.kkmic.longpress.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ButtonMappingStore(defaults: defaults)

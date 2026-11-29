@@ -5,7 +5,7 @@ import CoreGraphics
 /// refer to physical ANSI positions, not characters in the current layout.
 /// Existing plugin values (`key:A`, `shortcut:command+shift:K`, and
 /// `shortcut:none:LeftControl`) are accepted; named left/right modifiers extend
-/// that format for KKvoice. Generic modifiers resolve to their left side.
+/// that format for kkMic. Generic modifiers resolve to their left side.
 public struct ShortcutDefinition: Equatable, Codable {
     public let keyName: String
     public let modifiers: [String]

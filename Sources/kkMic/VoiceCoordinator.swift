@@ -20,7 +20,7 @@ final class VoiceCoordinator {
     private var passedThroughWhileUnavailable = false
     private var deferredToggle: UUID?
     private var timeoutWork: DispatchWorkItem?
-    private var needsRecovery = false
+    private(set) var needsRecovery = false
     var allowKeyboardFallbackWhenNotReady: Bool
     private let isTargetAlreadyCapturing: () -> Bool
     private(set) var isUsingLocalFallback = false
@@ -160,8 +160,19 @@ final class VoiceCoordinator {
         report("已取消收音")
     }
     func audioFailed(_ message: String) {
-        if let id = activeID { apply(relay.failed(id)) }
-        cancel(); report(message)
+        if let id = activeID {
+            let hadDeferredToggle = (deferredToggle != nil)
+            deferredToggle = nil
+            if keyboardPassThrough {
+                apply(relay.failed(id))
+            } else if hadDeferredToggle {
+                relay.cancelled(id)
+            } else if case .starting = session.phase {
+                relay.cancelled(id)
+            }
+        }
+        cancel()
+        report(message)
     }
 
     private func apply(_ actions: [ShortcutRelay.Action]) {

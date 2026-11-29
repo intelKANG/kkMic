@@ -82,7 +82,7 @@ struct KeyboardListenerStatus {
         case .stopped: return "未连接"
         case .starting: return "启动中"
         case .ready: return "已启用"
-        case .permissionRequired: return "需要辅助功能权限"
+        case .permissionRequired: return "需要\(AppModel.accessibilityPermissionName)权限"
         case .failed: return "启动失败"
         }
     }

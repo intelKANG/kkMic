@@ -61,7 +61,7 @@ public struct SystemShortcut {
 /// Post from a dedicated serial queue; blocks it for `holdDuration` seconds.
 /// A successful post confirms only injection, not delivery or Vokie state.
 public enum SystemShortcutSender {
-    public static let syntheticMarker: Int64 = 0x4B4B564F494345 // KKVOICE
+    public static let syntheticMarker: Int64 = 0x4B4B4D4943 // KKMIC
     public enum SendError: Error { case permissionDenied, eventCreationFailed, invalidDuration }
     public static func send(_ shortcut: SystemShortcut, holdDuration: TimeInterval = 0.06) throws {
         guard holdDuration >= 0 && holdDuration <= 1 else { throw SendError.invalidDuration }

@@ -56,7 +56,7 @@ struct MainView: View {
             AppLogoImage(size: 38)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("KKvoice")
+                Text("kkMic")
                     .font(.headline.bold())
                     .foregroundStyle(.primary)
                 Text("v\(model.appVersionString)")

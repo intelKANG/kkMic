@@ -123,7 +123,9 @@ do {
 
 // InputDeviceCatalog exclusions and fallback resolution (hardware-free).
 do {
-    expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "KKvoiceMi2ch_UID", name: "KKvoice Mic"), "exclude KKvoice Mic")
+    expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "kkMic2ch_UID", name: "kkMic", transportType: kAudioDeviceTransportTypeUSB), "exclude kkMic")
+    expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "KKvoiceMi2ch_UID", name: "KKvoice Mic"), "exclude legacy KKvoice Mic")
+    expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "MiRemoteV2ch_UID", name: "MiRemote"), "exclude legacy MiRemote")
     expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "vRemoteDr2ch_UID", name: "vRemote"), "exclude vRemote")
     expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "BlackHole2ch_UID", name: "BlackHole 2ch"), "exclude BlackHole")
     expect(KKInputDeviceCatalog.isExcludedVirtualDevice(uid: "any", name: "Virtual", transportType: kAudioDeviceTransportTypeVirtual), "exclude virtual transport")
@@ -131,14 +133,14 @@ do {
 
     let builtIn = KKAudioInputDevice(uid: "BuiltInMicrophoneDevice", name: "MacBook Pro麦克风", transportType: kAudioDeviceTransportTypeBuiltIn)
     let usbMic = KKAudioInputDevice(uid: "USB_Mic_UID", name: "Blue Yeti", transportType: kAudioDeviceTransportTypeUSB)
-    let virtual = KKAudioInputDevice(uid: "KKvoiceMi2ch_UID", name: "KKvoice Mic", transportType: kAudioDeviceTransportTypeVirtual)
+    let virtual = KKAudioInputDevice(uid: "kkMic2ch_UID", name: "kkMic", transportType: kAudioDeviceTransportTypeUSB)
 
     // System default is physical USB mic -> follow system default.
     let resolvedUSB = KKInputDeviceCatalog.resolve(selectedUID: "", available: [builtIn, usbMic, virtual], systemDefaultUID: "USB_Mic_UID")
     expect(resolvedUSB == usbMic, "system default physical device selected")
 
-    // System default is virtual KKvoice Mic -> fall back to built-in mic!
-    let resolvedFallback = KKInputDeviceCatalog.resolve(selectedUID: "", available: [usbMic, builtIn, virtual], systemDefaultUID: "KKvoiceMi2ch_UID")
+    // System default is virtual kkMic -> fall back to built-in mic!
+    let resolvedFallback = KKInputDeviceCatalog.resolve(selectedUID: "", available: [usbMic, builtIn, virtual], systemDefaultUID: "kkMic2ch_UID")
     expect(resolvedFallback == builtIn, "virtual system default falls back to built-in mic")
 
     // Explicit UID selection -> select that physical device.
@@ -176,7 +178,7 @@ do {
         permissionRequest: { $0(true) }
     )
     let builtIn = KKAudioInputDevice(uid: "BuiltInMicrophoneDevice", name: "MacBook Pro麦克风", transportType: kAudioDeviceTransportTypeBuiltIn)
-    let suiteName = "local.kkvoice.audiotests.\(UUID().uuidString)"
+    let suiteName = "local.kkmic.audiotests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -186,24 +188,24 @@ do {
         macSource: macSource,
         userDefaults: defaults,
         listDevices: { [builtIn] },
-        defaultUIDProvider: { "KKvoiceMi2ch_UID" }
+        defaultUIDProvider: { "kkMic2ch_UID" }
     )
 
-    // Session 1: remote not ready -> routes Mac mic into KKvoice Mic.
+    // Session 1: remote not ready -> routes Mac mic into kkMic.
     let s1 = UUID()
-    let source1 = try router.beginSession(session: s1, virtualDeviceUID: "KKvoiceMi2ch_UID", remoteReady: false)
+    let source1 = try router.beginSession(session: s1, virtualDeviceUID: "kkMic2ch_UID", remoteReady: false)
     expect(source1 == .mac(uid: "BuiltInMicrophoneDevice", name: "MacBook Pro麦克风"), "session 1 uses Mac mic")
     expect(router.currentSource == source1, "currentSource published")
     expect(inputDriver.startedUID == "BuiltInMicrophoneDevice", "physical mic opened")
-    expect(sink.selectedUID == "KKvoiceMi2ch_UID", "virtual output opened")
+    expect(sink.selectedUID == "kkMic2ch_UID", "virtual output opened")
     // Stray remote frames during Mac mic session must be ignored (no hot-swap).
     expect(!router.receiveRemotePCM(pcm([16384, 16384])), "remote PCM ignored during Mac mic session")
     _ = router.endSession(session: s1)
     expect(router.currentSource == nil && inputDriver.startedUID == nil && inputDriver.stopCount == 1, "Mac mic released on endSession")
 
-    // Session 2: remote ready -> routes remote PCM into KKvoice Mic without opening Mac mic.
+    // Session 2: remote ready -> routes remote PCM into kkMic without opening Mac mic.
     let s2 = UUID()
-    let source2 = try router.beginSession(session: s2, virtualDeviceUID: "KKvoiceMi2ch_UID", remoteReady: true)
+    let source2 = try router.beginSession(session: s2, virtualDeviceUID: "kkMic2ch_UID", remoteReady: true)
     expect(source2 == .remote, "session 2 uses remote")
     expect(inputDriver.startedUID == nil, "Mac mic never opened during remote session")
     expect(router.receiveRemotePCM(pcm([16384, 16384])), "remote PCM accepted during remote session")
@@ -212,7 +214,7 @@ do {
     // Permission denied -> throws clear Chinese error and never opens devices.
     permission = .denied
     do {
-        _ = try router.beginSession(session: UUID(), virtualDeviceUID: "KKvoiceMi2ch_UID", remoteReady: false)
+        _ = try router.beginSession(session: UUID(), virtualDeviceUID: "kkMic2ch_UID", remoteReady: false)
         fatalError("expected permissionDenied")
     } catch let error as MacMicrophoneError {
         expect(error == .permissionDenied && error.localizedDescription == "需要麦克风权限", "permission denied message")

@@ -34,7 +34,7 @@ public enum AudioSource: Equatable, Sendable {
 
 /// Per-session audio source router for "自动切换音源".
 /// - Decides the audio source at `beginSession` time based on `remoteReady`:
-///   - `remoteReady == true` → routes remote 16 kHz PCM into the virtual output device (`KKvoice Mic`).
+///   - `remoteReady == true` → routes remote 16 kHz PCM into the virtual output device (`kkMic`).
 ///   - `remoteReady == false` → captures the selected Mac physical microphone into the virtual output device.
 /// - Never hot-swaps mid-session: if the remote connects or disconnects during a session,
 ///   the current session finishes on its locked-in source and the next session re-decides.
@@ -56,7 +56,7 @@ public final class AudioSourceRouter: ObservableObject {
     }
     /// Non-nil while a voice session is active; `nil` when idle.
     @Published public private(set) var currentSource: AudioSource? = nil
-    /// Target virtual output device UID (e.g. `"KKvoiceMi2ch_UID"`). Can be set ahead of time or passed to `beginSession`.
+    /// Target virtual output device UID (e.g. `"kkMic2ch_UID"`). Can be set ahead of time or passed to `beginSession`.
     public var virtualDeviceUID: String?
 
     /// Invoked if microphone permission is asynchronously denied after a `.notDetermined` prompt.
@@ -181,7 +181,7 @@ public final class AudioSourceRouter: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !targetOutputUID.isEmpty else {
             throw NSError(
-                domain: "KKvoice",
+                domain: "kkMic",
                 code: 10,
                 userInfo: [NSLocalizedDescriptionKey: "未选择虚拟麦克风"]
             )

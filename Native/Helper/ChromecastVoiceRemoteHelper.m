@@ -5,6 +5,7 @@
 #import <IOKit/hid/IOHIDManager.h>
 #import <IOKit/hid/IOHIDKeys.h>
 #import <Carbon/Carbon.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import "ATVVADPCM.h"
 #import "ModifierEdges.h"
 #import "ATVVCaptureGate.h"
@@ -19,31 +20,13 @@ static NSString * const BatteryLevelUUID = @"2A19";
 static NSString * const kLastChromecastPeripheralUUIDKey = @"lastChromecastPeripheralUUID";
 static const int kRemoteVendorID = 0x18D1;
 static const int kRemoteProductID = 0x9450;
-static const int64_t kSyntheticKeyMarker = 0x4B4B564F494345;
-static const int64_t kKKvoiceSyntheticKeyMarker = 0x4B4B564F494345;
+static const int64_t kSyntheticKeyMarker = 0x4B4B4D4943; // "KKMIC"
 static NSObject *gOutputLock;
 
 @class RemoteHelper;
-
-static void Emit(NSString *type, NSDictionary *fields) {
-    if (!gOutputLock) gOutputLock = [NSObject new];
-    NSMutableDictionary *object = fields ? [fields mutableCopy] : [NSMutableDictionary new];
-    object[@"type"] = type;
-    NSError *error = nil;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:&error];
-    if (!json) return;
-    NSMutableData *line = [json mutableCopy];
-    const uint8_t newline = '\n';
-    [line appendBytes:&newline length:1];
-    @synchronized (gOutputLock) {
-        [[NSFileHandle fileHandleWithStandardOutput] writeData:line];
-    }
-}
-
-static void Log(NSString *message) {
-    NSData *data = [[message stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-    [[NSFileHandle fileHandleWithStandardError] writeData:data];
-}
+#ifdef KKMIC_HELPER_TESTING
+static __weak RemoteHelper *gTestingHelper;
+#endif
 
 @interface RemoteHelper : NSObject <CBCentralManagerDelegate, CBPeripheralDelegate>
 @property(nonatomic, strong) CBCentralManager *central;
@@ -53,6 +36,13 @@ static void Log(NSString *message) {
 @property(nonatomic, strong) CBCharacteristic *controlCharacteristic;
 @property(nonatomic, strong) CBCharacteristic *batteryCharacteristic;
 @property(nonatomic, strong) NSTimer *keepAliveTimer;
+@property(nonatomic, strong) NSTimer *reopenTimer;
+@property(nonatomic, strong) NSTimer *micOpenWatchdogTimer;
+@property(nonatomic, assign) NSUInteger micOpenRetryCount;
+@property(nonatomic, assign) NSUInteger emittedAudioFrameCount;
+@property(nonatomic, assign) NSTimeInterval lastAudioStopUptime;
+@property(nonatomic, assign) NSTimeInterval reopenDelaySeconds;
+@property(nonatomic, assign) NSTimeInterval micOpenWatchdogIntervalSeconds;
 @property(nonatomic, strong) NSTimer *discoveryTimer;
 @property(nonatomic, strong) NSTimer *discoveryWindowTimer;
 @property(nonatomic, assign) BOOL scanningEmitted;
@@ -138,6 +128,12 @@ static void Log(NSString *message) {
 - (void)chooseFileForButton:(NSString *)buttonId pickerId:(NSString *)pickerId;
 - (NSArray<NSDictionary *> *)installedApplications;
 - (void)resetATVVState;
+- (void)cancelMicrophoneOpenTimers;
+- (void)scheduleReopenAfterDelay:(NSTimeInterval)delay;
+- (void)armMicOpenWatchdog;
+- (void)failActiveCaptureWithCode:(NSUInteger)code message:(NSString *)message;
+- (BOOL)isATVVReady;
+- (BOOL)isBluetoothPoweredOn;
 - (BOOL)armCaptureProbe:(NSString *)origin;
 - (void)requestCapabilitiesIfReady;
 - (void)failCurrentPeripheral:(NSString *)message;
@@ -157,7 +153,53 @@ static void Log(NSString *message) {
 - (void)restartKeyboardTap;
 - (void)startTapOrderGuard;
 - (void)stopTapOrderGuard;
+#ifdef KKMIC_HELPER_TESTING
+@property(nonatomic, assign) BOOL testATVVReady;
+@property(nonatomic, assign) BOOL testBluetoothPoweredOn;
+@property(nonatomic, assign) NSUInteger testDiscoveryWindowStartCount;
+@property(nonatomic, assign) NSTimeInterval testLastDiscoveryWindowDuration;
+@property(nonatomic, copy) void (^onEmit)(NSString *type, NSDictionary *payload);
+@property(nonatomic, copy) void (^onWriteCommand)(NSData *data);
+- (instancetype)initForTesting;
+- (void)handleControl:(NSData *)data;
+- (void)decodeAudio:(NSData *)data;
+- (void)openMicrophone;
+- (void)closeMicrophoneForcefully;
+- (void)shutdown;
+#endif
 @end
+
+static void Emit(NSString *type, NSDictionary *fields) {
+    if (!gOutputLock) gOutputLock = [NSObject new];
+    NSMutableDictionary *object = fields ? [fields mutableCopy] : [NSMutableDictionary new];
+    object[@"type"] = type;
+#ifdef KKMIC_HELPER_TESTING
+    RemoteHelper *testingHelper = gTestingHelper;
+    if (testingHelper) {
+        if (testingHelper.onEmit) {
+            testingHelper.onEmit(type, [object copy]);
+        }
+        return;
+    }
+#endif
+    NSError *error = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:&error];
+    if (!json) return;
+    NSMutableData *line = [json mutableCopy];
+    const uint8_t newline = '\n';
+    [line appendBytes:&newline length:1];
+    @synchronized (gOutputLock) {
+        [[NSFileHandle fileHandleWithStandardOutput] writeData:line];
+    }
+}
+
+static void Log(NSString *message) {
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper) return;
+#endif
+    NSData *data = [[message stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    [[NSFileHandle fileHandleWithStandardError] writeData:data];
+}
 
 static void HIDInputReportCallback(
     void *context, IOReturn result, void *sender, IOHIDReportType type,
@@ -210,10 +252,121 @@ static CGEventRef KeyboardEventCallback(
     if (!self) return nil;
     _keyboardConfig = @{@"enabled": @NO, @"key": @"Fn", @"modifiers": @[], @"captureCancelOnly": @NO};
     _buttonMappings = @{};
+    _reopenDelaySeconds = 0.060;
+    _micOpenWatchdogIntervalSeconds = 0.350;
     _central = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
     [self startInputReader];
     Emit(@"helper_started", @{@"vendorId": @(kRemoteVendorID), @"productId": @(kRemoteProductID)});
     return self;
+}
+
+#ifdef KKMIC_HELPER_TESTING
+- (instancetype)initForTesting {
+    self = [super init];
+    if (!self) return nil;
+    _keyboardConfig = @{@"enabled": @NO, @"key": @"Fn", @"modifiers": @[], @"captureCancelOnly": @NO};
+    _buttonMappings = @{};
+    _reopenDelaySeconds = 0.060;
+    _micOpenWatchdogIntervalSeconds = 0.350;
+    _capsVersion = 0x0100;
+    _codec = 0x02;
+    _frameSize = 134;
+    gTestingHelper = self;
+    return self;
+}
+
+- (void)setTestATVVReady:(BOOL)testATVVReady {
+    _testATVVReady = testATVVReady;
+    if (testATVVReady) {
+        if (self.capsVersion == 0) self.capsVersion = 0x0100;
+        if (self.codec == 0) self.codec = 0x02;
+        if (self.frameSize == 0) self.frameSize = 134;
+    }
+}
+#endif
+
+- (BOOL)isATVVReady {
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self) {
+        return self.testATVVReady && self.capsVersion != 0 && self.codec != 0;
+    }
+#endif
+    return self.commandCharacteristic != nil && self.peripheral != nil && self.capsVersion != 0 && self.codec != 0;
+}
+
+- (BOOL)isBluetoothPoweredOn {
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self) {
+        return self.testBluetoothPoweredOn;
+    }
+#endif
+    return self.central.state == CBManagerStatePoweredOn;
+}
+
+- (void)cancelMicrophoneOpenTimers {
+    [self.reopenTimer invalidate];
+    self.reopenTimer = nil;
+    [self.micOpenWatchdogTimer invalidate];
+    self.micOpenWatchdogTimer = nil;
+    self.micOpenRetryCount = 0;
+}
+
+- (void)scheduleReopenAfterDelay:(NSTimeInterval)delay {
+    [self.reopenTimer invalidate];
+    self.reopenTimer = nil;
+    [self.micOpenWatchdogTimer invalidate];
+    self.micOpenWatchdogTimer = nil;
+    if (delay < 0) delay = 0;
+    __weak RemoteHelper *weakSelf = self;
+    self.reopenTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *timer) {
+        RemoteHelper *helper = weakSelf;
+        if (!helper) return;
+        if (helper.reopenTimer == timer) helper.reopenTimer = nil;
+        if (helper.stopped || !helper.keepCaptureOpen || helper.isStreaming) return;
+        [helper openMicrophone];
+    }];
+}
+
+- (void)armMicOpenWatchdog {
+    [self.micOpenWatchdogTimer invalidate];
+    self.micOpenWatchdogTimer = nil;
+    if (self.stopped || !self.keepCaptureOpen || ![self isATVVReady]) return;
+    NSTimeInterval interval = self.micOpenWatchdogIntervalSeconds > 0 ? self.micOpenWatchdogIntervalSeconds : 0.350;
+    __weak RemoteHelper *weakSelf = self;
+    self.micOpenWatchdogTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:NO block:^(NSTimer *timer) {
+        RemoteHelper *helper = weakSelf;
+        if (!helper) return;
+        if (helper.micOpenWatchdogTimer == timer) helper.micOpenWatchdogTimer = nil;
+        if (helper.stopped || !helper.keepCaptureOpen || ![helper isATVVReady]) return;
+        if (helper.emittedAudioFrameCount > 0) {
+            helper.micOpenRetryCount = 0;
+            return;
+        }
+        if (helper.micOpenRetryCount < 4) {
+            helper.micOpenRetryCount++;
+            helper.isStreaming = NO;
+            Emit(@"mic_open_retry", @{@"attempt": @(helper.micOpenRetryCount)});
+            [helper openMicrophone];
+        } else {
+            [helper failActiveCaptureWithCode:0
+                                      message:@"Remote microphone failed to stream audio frames after retries."];
+        }
+    }];
+}
+
+- (void)failActiveCaptureWithCode:(NSUInteger)code message:(NSString *)message {
+    ATVVCaptureGate gate = self.captureGate;
+    ATVVCaptureDisable(&gate);
+    self.captureGate = gate;
+    self.keepCaptureOpen = NO;
+    self.pendingMicrophoneOpen = NO;
+    [self cancelMicrophoneOpenTimers];
+    [self.keepAliveTimer invalidate];
+    self.keepAliveTimer = nil;
+    [self closeMicrophoneForcefully];
+    NSMutableDictionary *payload = [@{@"code": @(code)} mutableCopy];
+    if (message.length > 0) payload[@"message"] = message;
+    Emit(@"mic_open_error", payload);
 }
 
 - (void)start {
@@ -295,14 +448,29 @@ static CGEventRef KeyboardEventCallback(
         ATVVCaptureAuthorize(&gate);
         self.captureGate = gate;
         self.keepCaptureOpen = YES;
+        self.micOpenRetryCount = 0;
         [self startKeepAliveTimer];
-        if (!self.isStreaming) [self openMicrophone];
+        if (!self.isStreaming) {
+            if (!self.reopenTimer) {
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                NSTimeInterval sinceStop = now - self.lastAudioStopUptime;
+                self.emittedAudioFrameCount = 0;
+                if (self.lastAudioStopUptime > 0 && sinceStop >= 0 && sinceStop < self.reopenDelaySeconds) {
+                    [self scheduleReopenAfterDelay:(self.reopenDelaySeconds - sinceStop)];
+                } else {
+                    [self openMicrophone];
+                }
+            }
+        } else if (self.emittedAudioFrameCount == 0) {
+            [self armMicOpenWatchdog];
+        }
     } else if ([type isEqualToString:@"stop_capture"]) {
         ATVVCaptureGate gate = self.captureGate;
         ATVVCaptureDisable(&gate);
         self.captureGate = gate;
         self.keepCaptureOpen = NO;
         self.pendingMicrophoneOpen = NO;
+        [self cancelMicrophoneOpenTimers];
         [self.keepAliveTimer invalidate];
         self.keepAliveTimer = nil;
         [self closeMicrophoneForcefully];
@@ -358,6 +526,12 @@ static CGEventRef KeyboardEventCallback(
         self.scanningEmitted = NO;
         if (self.central.state == CBManagerStatePoweredOn && !self.peripheral) {
             [self startDiscoveryWindowWithDuration:duration];
+        }
+    } else if ([type isEqualToString:@"prompt_accessibility"]) {
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+        if (trusted || AXIsProcessTrusted()) {
+            [self restartKeyboardTap];
         }
     } else if ([type isEqualToString:@"shutdown"]) {
         [self shutdown];
@@ -507,7 +681,7 @@ static CGEventRef KeyboardEventCallback(
 
 - (void)handleReportID:(uint32_t)reportID data:(NSData *)data {
     self.hidDevicePresent = YES;
-    if (!self.peripheral && !self.connectAttemptPending && !self.discoveryTimer && !self.stopped && self.central.state == CBManagerStatePoweredOn) {
+    if (!self.peripheral && !self.connectAttemptPending && !self.discoveryTimer && !self.stopped && [self isBluetoothPoweredOn]) {
         [self startDiscoveryWindowWithDuration:15.0];
     }
     if (reportID != 0x01 || data.length == 0) return;
@@ -527,6 +701,16 @@ static CGEventRef KeyboardEventCallback(
     if (self.lastUsage) Emit(@"button_up", @{@"buttonId": self.lastUsage});
     self.lastUsage = buttonID;
     Emit(@"button_down", @{@"buttonId": buttonID});
+    if (!self.stopped && [self isBluetoothPoweredOn]) {
+        if (!self.peripheral) {
+            [self startDiscoveryWindowWithDuration:15.0];
+        } else if (self.peripheral.state == CBPeripheralStateDisconnected && !self.connectAttemptPending) {
+            CBPeripheral *disconnectedPeripheral = self.peripheral;
+            self.peripheral = nil;
+            [self resetATVVState];
+            [self connectPeripheral:disconnectedPeripheral];
+        }
+    }
 }
 
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
@@ -542,6 +726,7 @@ static CGEventRef KeyboardEventCallback(
             [self stopDiscoveryTimer];
             self.scanningEmitted = NO;
             [central stopScan];
+            [self cancelMicrophoneOpenTimers];
             [self.keepAliveTimer invalidate];
             self.keepAliveTimer = nil;
             self.keepCaptureOpen = NO;
@@ -558,7 +743,7 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)startDiscoveryTimer {
-    if (self.stopped || self.central.state != CBManagerStatePoweredOn || self.peripheral) {
+    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) {
         [self stopDiscoveryTimer];
         return;
     }
@@ -566,7 +751,7 @@ static CGEventRef KeyboardEventCallback(
     __weak RemoteHelper *weakSelf = self;
     self.discoveryTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
         RemoteHelper *helper = weakSelf;
-        if (!helper || helper.stopped || helper.central.state != CBManagerStatePoweredOn || helper.peripheral) {
+        if (!helper || helper.stopped || ![helper isBluetoothPoweredOn] || helper.peripheral) {
             [helper stopDiscoveryTimer];
             return;
         }
@@ -610,7 +795,22 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)startDiscoveryWindowWithDuration:(NSTimeInterval)duration {
-    if (self.stopped || self.central.state != CBManagerStatePoweredOn || self.peripheral) {
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self) {
+        if (duration <= 0) duration = 15.0;
+        self.testDiscoveryWindowStartCount++;
+        self.testLastDiscoveryWindowDuration = duration;
+        if (self.stopped || !self.testBluetoothPoweredOn || self.peripheral) {
+            [self stopDiscoveryTimer];
+            return;
+        }
+        if (!self.discoveryTimer) {
+            self.discoveryTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {}];
+        }
+        return;
+    }
+#endif
+    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) {
         [self stopDiscoveryTimer];
         return;
     }
@@ -632,7 +832,7 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)pollOrScanForRemote {
-    if (self.stopped || self.central.state != CBManagerStatePoweredOn || self.peripheral) return;
+    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) return;
     if (![self refreshHIDDevicePresence]) {
         if (self.central.isScanning) [self.central stopScan];
         if (!self.scanningEmitted) {
@@ -707,6 +907,7 @@ static CGEventRef KeyboardEventCallback(
     ATVVCaptureDisable(&gate);
     self.captureGate = gate;
     self.keepCaptureOpen = NO;
+    [self cancelMicrophoneOpenTimers];
     [self.keepAliveTimer invalidate];
     self.keepAliveTimer = nil;
     self.capabilityHandshakeGeneration++;
@@ -728,9 +929,15 @@ static CGEventRef KeyboardEventCallback(
     self.stepIndex = 0;
     self.isStreaming = NO;
     self.voiceButtonPressed = NO;
+    self.audioFrameCount = 0;
+    self.emittedAudioFrameCount = 0;
+    self.lastAudioStopUptime = 0;
     self.pendingMicrophoneOpen = NO;
     self.hasPendingSyncBeforeStart = NO;
     self.previous8kSample = nil;
+#ifdef KKMIC_HELPER_TESTING
+    self.testATVVReady = NO;
+#endif
 }
 
 - (void)connectPeripheral:(CBPeripheral *)peripheral {
@@ -807,6 +1014,7 @@ static CGEventRef KeyboardEventCallback(
 - (void)centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
     if (peripheral != self.peripheral) return;
+    [self cancelMicrophoneOpenTimers];
     [self.keepAliveTimer invalidate];
     self.keepAliveTimer = nil;
     self.keepCaptureOpen = NO;
@@ -944,23 +1152,39 @@ static CGEventRef KeyboardEventCallback(
     const uint8_t *b = data.bytes;
     switch (b[0]) {
         case 0x00: {
+            BOOL wasVoiceButtonPressed = self.voiceButtonPressed;
+            NSUInteger framesBeforeStop = self.emittedAudioFrameCount;
+            NSUInteger rawFramesBeforeStop = self.audioFrameCount;
             self.isStreaming = NO;
             self.pendingMicrophoneOpen = NO;
+            self.lastAudioStopUptime = NSProcessInfo.processInfo.systemUptime;
             uint8_t reason = data.length > 1 ? b[1] : 0;
-            if (self.voiceButtonPressed) {
+            if (wasVoiceButtonPressed) {
                 self.voiceButtonPressed = NO;
                 Emit(@"voice_release", @{@"reason": @(reason)});
             }
             Emit(@"audio_stop", @{@"reason": @(reason)});
+            self.audioFrameCount = 0;
+            self.emittedAudioFrameCount = 0;
             if (self.keepCaptureOpen) {
-                Emit(@"audio_reopen_requested", @{@"reason": @(reason), @"frames": @(self.audioFrameCount)});
-                [self openMicrophone];
+                if (wasVoiceButtonPressed || framesBeforeStop > 0) {
+                    self.micOpenRetryCount = 0;
+                } else {
+                    self.micOpenRetryCount++;
+                }
+                if (self.micOpenRetryCount > 4) {
+                    [self failActiveCaptureWithCode:reason
+                                            message:@"Remote repeatedly stopped audio stream with zero frames."];
+                } else {
+                    Emit(@"audio_reopen_requested", @{@"reason": @(reason), @"frames": @(framesBeforeStop)});
+                    [self scheduleReopenAfterDelay:self.reopenDelaySeconds];
+                }
             } else {
+                [self cancelMicrophoneOpenTimers];
                 [self.keepAliveTimer invalidate];
                 self.keepAliveTimer = nil;
-                Emit(@"audio_stream_stopped", @{@"reason": @(reason), @"frames": @(self.audioFrameCount)});
+                Emit(@"audio_stream_stopped", @{@"reason": @(reason), @"frames": @(rawFramesBeforeStop)});
             }
-            self.audioFrameCount = 0;
             break;
         }
         case 0x04: {
@@ -970,12 +1194,18 @@ static CGEventRef KeyboardEventCallback(
                 self.codec = b[2];
                 self.streamID = b[3];
             }
+            [self.reopenTimer invalidate];
+            self.reopenTimer = nil;
             self.isStreaming = YES;
             self.audioFrameCount = 0;
+            self.emittedAudioFrameCount = 0;
             // A remote can start directly without START_SEARCH. Wait briefly
             // for the app to authorize a real voice session.
             [self armCaptureProbe:@"audio_start"];
-            if (self.keepCaptureOpen) [self startKeepAliveTimer];
+            if (self.keepCaptureOpen) {
+                [self startKeepAliveTimer];
+                if (!self.micOpenWatchdogTimer) [self armMicOpenWatchdog];
+            }
             if (!self.hasPendingSyncBeforeStart) {
                 self.sequence = 0;
                 self.predictor = 0;
@@ -983,7 +1213,7 @@ static CGEventRef KeyboardEventCallback(
             }
             self.hasPendingSyncBeforeStart = NO;
             self.previous8kSample = nil;
-            if (reason == 0x03) {
+            if (reason == 0x03 && !self.voiceButtonPressed) {
                 self.voiceButtonPressed = YES;
                 Emit(@"voice_press", @{@"reason": @(reason)});
             }
@@ -994,13 +1224,18 @@ static CGEventRef KeyboardEventCallback(
             });
             break;
         }
-        case 0x08:
+        case 0x08: {
             Emit(@"start_search", @{});
+            if (!self.voiceButtonPressed) {
+                self.voiceButtonPressed = YES;
+                Emit(@"voice_press", @{@"reason": @(0x08)});
+            }
             // This may be the physical voice-key path. Preserve MIC_OPEN, but
             // never allow an unconfirmed search probe to keep capture alive.
             BOOL newProbe = [self armCaptureProbe:@"start_search"];
             if (!self.isStreaming && (self.keepCaptureOpen || newProbe)) [self openMicrophone];
             break;
+        }
         case 0x0A:
             if (self.capsVersion == 0x0100 && data.length >= 7) {
                 self.codec = b[1];
@@ -1017,7 +1252,18 @@ static CGEventRef KeyboardEventCallback(
             break;
         case 0x0C: {
             NSUInteger code = data.length >= 3 ? ((NSUInteger)b[1] << 8) | b[2] : 65535;
-            Emit(@"mic_open_error", @{@"code": @(code)});
+            if (self.keepCaptureOpen && self.micOpenRetryCount < 4) {
+                self.isStreaming = NO;
+                Emit(@"mic_open_retry_scheduled", @{
+                    @"code": @(code),
+                    @"attempt": @(self.micOpenRetryCount + 1)
+                });
+                if (!self.micOpenWatchdogTimer && !self.reopenTimer) {
+                    [self armMicOpenWatchdog];
+                }
+            } else {
+                [self failActiveCaptureWithCode:code message:nil];
+            }
             break;
         }
         default:
@@ -1054,6 +1300,11 @@ static CGEventRef KeyboardEventCallback(
     self.sequence = 0;
     self.capabilityRequestOutstanding = NO;
     self.capabilityHandshakeGeneration++;
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self) {
+        _testATVVReady = YES;
+    }
+#endif
     Emit(@"device_ready", @{
         @"protocolVersion": self.capsVersion == 0x0100 ? @"1.0" : @"0.4",
         @"sampleRate": @(self.codec == 0x02 ? 16000 : 8000),
@@ -1103,6 +1354,10 @@ static CGEventRef KeyboardEventCallback(
 - (void)emitPCMSamples:(NSArray<NSNumber *> *)samples sequence:(uint16_t)sequence inputRate:(NSInteger)inputRate {
     ATVVCaptureGate gate = self.captureGate;
     if (samples.count == 0 || !ATVVCaptureMayEmit(&gate)) return;
+    self.emittedAudioFrameCount++;
+    [self.micOpenWatchdogTimer invalidate];
+    self.micOpenWatchdogTimer = nil;
+    self.micOpenRetryCount = 0;
     NSMutableArray<NSNumber *> *output = [NSMutableArray arrayWithCapacity:inputRate == 8000 ? samples.count * 2 : samples.count];
     if (inputRate == 16000) {
         [output addObjectsFromArray:samples];
@@ -1150,6 +1405,7 @@ static CGEventRef KeyboardEventCallback(
         helper.captureGate = current;
         helper.keepCaptureOpen = NO;
         helper.pendingMicrophoneOpen = NO;
+        [helper cancelMicrophoneOpenTimers];
         [helper.keepAliveTimer invalidate];
         helper.keepAliveTimer = nil;
         [helper closeMicrophoneForcefully];
@@ -1161,12 +1417,19 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)openMicrophone {
-    if (!self.commandCharacteristic || !self.peripheral || self.capsVersion == 0 || self.codec == 0) {
+    if (![self isATVVReady]) {
         self.pendingMicrophoneOpen = YES;
         Log(@"ATVV microphone request deferred until capability negotiation completes.");
         return;
     }
-    if (self.isStreaming) return;
+    if (self.isStreaming) {
+        if (self.keepCaptureOpen && self.emittedAudioFrameCount == 0 && !self.micOpenWatchdogTimer) {
+            [self armMicOpenWatchdog];
+        }
+        return;
+    }
+    [self.reopenTimer invalidate];
+    self.reopenTimer = nil;
     self.pendingMicrophoneOpen = NO;
     self.predictor = 0;
     self.stepIndex = 0;
@@ -1179,11 +1442,24 @@ static CGEventRef KeyboardEventCallback(
         : [NSData dataWithBytes:bytesV10 length:sizeof(bytesV10)];
     [self writeCommand:command];
     Emit(@"mic_open_requested", @{});
+    if (self.keepCaptureOpen) {
+        [self armMicOpenWatchdog];
+    }
 }
 
 - (void)closeMicrophoneForcefully {
     self.pendingMicrophoneOpen = NO;
-    if (!self.commandCharacteristic) return;
+    [self cancelMicrophoneOpenTimers];
+    BOOL canWrite = (self.commandCharacteristic != nil);
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self && self.testATVVReady) {
+        canWrite = YES;
+    }
+#endif
+    if (!canWrite) {
+        self.isStreaming = NO;
+        return;
+    }
     uint8_t bytesV04[] = {0x0D};
     uint8_t bytesV10[] = {0x0D, self.streamID};
     NSData *command = self.capsVersion == 0x0004
@@ -1196,6 +1472,16 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)writeCommand:(NSData *)data {
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self) {
+        if (self.onWriteCommand) {
+            self.onWriteCommand(data);
+        }
+        if (!self.peripheral || !self.commandCharacteristic) {
+            return;
+        }
+    }
+#endif
     if (!self.peripheral || !self.commandCharacteristic) return;
     CBCharacteristicWriteType type = (self.commandCharacteristic.properties & CBCharacteristicPropertyWrite)
         ? CBCharacteristicWriteWithResponse
@@ -1225,7 +1511,7 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)retryScan {
-    if (self.stopped || self.central.state != CBManagerStatePoweredOn || self.peripheral) return;
+    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) return;
     self.scanRetryScheduled = NO;
     self.scanRetryCount = 0;
     self.scanningEmitted = NO;
@@ -1350,12 +1636,19 @@ static CGEventRef KeyboardEventCallback(
         );
     }
     if (!self.eventTap) {
+        (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
+            (__bridge NSString *)kAXTrustedCheckOptionPrompt: @NO
+        });
         NSString *source = self.appSwitcherActive ? @"app-switcher" :
             self.escapeCancelActive ? @"escape-cancel" : @"keyboard-trigger";
+        NSString *permName = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+            ? @"设备控制和数据访问"
+            : @"辅助功能";
+        NSString *message = [NSString stringWithFormat:@"请在系统设置的「隐私与安全性 › %@」中，允许 kkMic Remote Helper。", permName];
         Emit(@"permission_required", @{
             @"permission": @"accessibility",
             @"source": source,
-            @"message": @"请在系统设置的隐私与安全性中，允许 KKvoice Remote Helper 使用辅助功能。"
+            @"message": message
         });
         return;
     }
@@ -1401,7 +1694,7 @@ static CGEventRef KeyboardEventCallback(
 
 - (BOOL)handleKeyboardType:(CGEventType)type event:(CGEventRef)event {
     int64_t syntheticMarker = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
-    if (syntheticMarker == kSyntheticKeyMarker || syntheticMarker == kKKvoiceSyntheticKeyMarker) return NO;
+    if (syntheticMarker == kSyntheticKeyMarker) return NO;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         if (self.keyboardTriggerDown) Emit(@"keyboard_trigger_up", @{@"interrupted": @YES, @"passThrough": @([self.keyboardConfig[@"passThrough"] boolValue])});
         self.keyboardTriggerDown = NO;
@@ -2193,6 +2486,7 @@ static CGEventRef KeyboardEventCallback(
     ATVVCaptureGate gate = self.captureGate;
     ATVVCaptureDisable(&gate);
     self.captureGate = gate;
+    [self cancelMicrophoneOpenTimers];
     [self.keepAliveTimer invalidate];
     self.keepAliveTimer = nil;
     [self stopDiscoveryTimer];
@@ -2203,13 +2497,16 @@ static CGEventRef KeyboardEventCallback(
     [self teardownKeyboardTap];
     [self stopHID];
     Emit(@"helper_stopped", @{});
+#ifndef KKMIC_HELPER_TESTING
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         exit(0);
     });
+#endif
 }
 
 @end
 
+#ifndef KKMIC_HELPER_TESTING
 int main(void) {
     @autoreleasepool {
         gOutputLock = [NSObject new];
@@ -2221,3 +2518,4 @@ int main(void) {
     }
     return 0;
 }
+#endif

@@ -36,8 +36,8 @@ public struct KKAudioInputDevice: Equatable, Identifiable, Sendable {
 }
 
 /// Lists physical macOS input devices and resolves the active Mac microphone selection.
-/// Excludes KKvoice, BlackHole, vRemote, and other virtual/aggregate loopback devices
-/// so the app never creates an audio feedback loop into KKvoice Mic.
+/// Excludes kkMic, legacy KKvoice/MiRemote/vRemote drivers, BlackHole, and other virtual/aggregate
+/// loopback devices so the app never creates an audio feedback loop into kkMic.
 public enum KKInputDeviceCatalog {
     public static let userDefaultsKey = "macMicrophoneUID"
     public static let systemDefaultUID = ""
@@ -52,8 +52,10 @@ public enum KKInputDeviceCatalog {
             return true
         }
         let excludedTokens = [
-            "kkvoice",
-            "vremote",
+            "kkmic",
+            "kkvoice",    // Legacy KKvoiceMi2ch_UID / KKvoice Mic driver
+            "miremote",   // Legacy MiRemoteV2ch_UID driver
+            "vremote",    // Legacy vRemoteDr2ch_UID driver
             "blackhole",
             "soundflower",
             "loopback",
@@ -142,7 +144,7 @@ public enum KKInputDeviceCatalog {
             return defaultDevice
         }
 
-        // If the system default IS a virtual device (e.g. KKvoice Mic / BlackHole) or unavailable,
+        // If the system default IS a virtual device (e.g. kkMic / BlackHole) or unavailable,
         // fall back to the built-in microphone first, then the first physical input device.
         if let builtIn = physical.first(where: \.isBuiltIn) {
             return builtIn

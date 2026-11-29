@@ -366,7 +366,7 @@ public final class KKCoreAudioInputDriver: MacMicrophoneInputDriver {
     }
 }
 
-/// Bridges a physical Mac microphone to the selected virtual output device (`KKvoice Mic`)
+/// Bridges a physical Mac microphone to the selected virtual output device (`kkMic`)
 /// strictly for the duration of a single voice session.
 public final class MacMicrophoneSource {
     public typealias PermissionChecker = () -> MacMicrophonePermissionStatus

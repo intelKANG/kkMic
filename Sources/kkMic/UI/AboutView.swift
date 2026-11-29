@@ -21,7 +21,7 @@ struct AboutView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("KKvoice")
+                        Text("kkMic")
                             .font(.title.bold())
                             .foregroundStyle(.primary)
 
@@ -84,16 +84,16 @@ struct AboutView: View {
                 CardDivider()
 
                 LabeledRow(
-                    "KKvoice 开源仓库",
+                    "kkMic 开源仓库",
                     subtitle: "查看项目源码、版本说明与使用指南",
                     systemImage: "chevron.left.forwardslash.chevron.right"
                 ) {
                     Button {
-                        model.openExternalURL("https://github.com/intelKANG/KKvoice")
+                        model.openExternalURL("https://github.com/intelKANG/kkMic")
                     } label: {
                         Label("GitHub 主页", systemImage: "arrow.up.right.square")
                     }
-                    .help("打开 KKvoice GitHub 主页")
+                    .help("打开 kkMic GitHub 主页")
                 }
 
                 CardDivider()
@@ -104,7 +104,7 @@ struct AboutView: View {
                     systemImage: "exclamationmark.bubble"
                 ) {
                     Button {
-                        model.openExternalURL("https://github.com/intelKANG/KKvoice/issues")
+                        model.openExternalURL("https://github.com/intelKANG/kkMic/issues")
                     } label: {
                         Label("反馈问题 / 建议", systemImage: "arrow.up.right.square")
                     }
@@ -158,7 +158,7 @@ struct AppLogoImage: View {
 
     private static func loadLogo() -> NSImage? {
         if let resourceURL = Bundle.main.resourceURL {
-            let bundled = resourceURL.appendingPathComponent("KKvoice-logo.png")
+            let bundled = resourceURL.appendingPathComponent("kkMic-logo.png")
             if let img = NSImage(contentsOf: bundled) {
                 return img
             }
@@ -168,7 +168,7 @@ struct AppLogoImage: View {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Native/Assets/KKvoice-logo.png")
+            .appendingPathComponent("Native/Assets/kkMic-logo.png")
         if let img = NSImage(contentsOf: repoAsset) {
             return img
         }
@@ -206,6 +206,6 @@ struct AppLogoImage: View {
             }
         }
         .frame(width: size, height: size)
-        .accessibilityLabel("KKvoice 图标")
+        .accessibilityLabel("kkMic 图标")
     }
 }

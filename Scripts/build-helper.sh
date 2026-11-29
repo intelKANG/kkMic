@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 root="${0:A:h:h}"
-helper="$root/.build/KKvoiceRemoteHelper.app"
+helper="$root/.build/kkMicRemoteHelper.app"
 contents="$helper/Contents"
 
 resolve_codesign_identity() {
@@ -22,16 +22,17 @@ resolve_codesign_identity() {
   fi
 }
 
+/bin/rm -rf "$helper"
 mkdir -p "$contents/MacOS"
 cp "$root/Native/Helper/Info.plist" "$contents/Info.plist"
 clang -O2 -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 \
   -framework Foundation -framework AppKit -framework CoreBluetooth \
-  -framework CoreGraphics -framework IOKit -framework Carbon \
+  -framework CoreGraphics -framework IOKit -framework Carbon -framework ApplicationServices \
   "$root/Native/Helper/ChromecastVoiceRemoteHelper.m" \
-  -o "$contents/MacOS/KKvoiceRemoteHelper"
+  -o "$contents/MacOS/kkMicRemoteHelper"
 
 sign_identity="$(resolve_codesign_identity)"
-helper_entitlements="$root/Native/Helper/KKvoiceRemoteHelper.entitlements"
+helper_entitlements="$root/Native/Helper/kkMicRemoteHelper.entitlements"
 if [[ "$sign_identity" == "-" ]]; then
   codesign --force --sign - --timestamp=none --entitlements "$helper_entitlements" --requirements '=designated => identifier "local.kkvoice.remote-helper"' "$helper"
 else

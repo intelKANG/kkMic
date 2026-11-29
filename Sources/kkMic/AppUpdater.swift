@@ -106,7 +106,7 @@ public struct ReleaseInfo: Equatable, Sendable {
         version: String,
         tagName: String,
         downloadURL: URL,
-        assetName: String = "KKvoice.zip",
+        assetName: String = "kkMic.zip",
         notes: String,
         htmlURL: URL
     ) {
@@ -141,7 +141,7 @@ public enum AppUpdaterError: LocalizedError, Equatable {
         case .extractionFailed(let message):
             return "解压更新包失败：\(message)"
         case .appBundleNotFoundInArchive:
-            return "更新压缩包中未找到 KKvoice.app。"
+            return "更新压缩包中未找到 kkMic.app。"
         case .bundleIdentifierMismatch(let found):
             return "更新包校验未通过（Bundle ID 不匹配：\(found ?? "未知")）。"
         case .codeSignatureVerificationFailed(let message):
@@ -168,8 +168,8 @@ public final class AppUpdater: ObservableObject {
 
     public nonisolated static let autoCheckKey = "autoCheckUpdates"
     public nonisolated static let autoInstallKey = "autoInstallUpdates"
-    public nonisolated static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/intelKANG/KKvoice/releases/latest")!
-    public nonisolated static let releasesPageURL = URL(string: "https://github.com/intelKANG/KKvoice/releases")!
+    public nonisolated static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/intelKANG/kkMic/releases/latest")!
+    public nonisolated static let releasesPageURL = URL(string: "https://github.com/intelKANG/kkMic/releases")!
     public nonisolated static let expectedBundleIdentifier = "local.kkvoice.app"
     public nonisolated static let periodicCheckInterval: TimeInterval = 6 * 3600
 
@@ -412,7 +412,7 @@ public final class AppUpdater: ObservableObject {
         state = .downloading(progress: 0.0, version: info.version)
 
         let stageRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kkvoice-update.\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("kkmic-update.\(UUID().uuidString)", isDirectory: true)
 
         do {
             try FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
@@ -491,7 +491,7 @@ public final class AppUpdater: ObservableObject {
             return CandidateAsset(name: name, url: url)
         }
 
-        let chosen = zipAssets.first(where: { $0.name.lowercased().hasPrefix("kkvoice") }) ?? zipAssets.first
+        let chosen = zipAssets.first(where: { $0.name.lowercased().hasPrefix("kkmic") }) ?? zipAssets.first
         guard let chosen else {
             throw AppUpdaterError.noDownloadAssetFound
         }
@@ -574,7 +574,7 @@ public final class AppUpdater: ObservableObject {
 
     nonisolated internal static func locateAppBundle(in directoryURL: URL) -> URL? {
         let fm = FileManager.default
-        let direct = directoryURL.appendingPathComponent("KKvoice.app", isDirectory: true)
+        let direct = directoryURL.appendingPathComponent("kkMic.app", isDirectory: true)
         if fm.fileExists(atPath: direct.appendingPathComponent("Contents/Info.plist").path) {
             return direct
         }
@@ -606,7 +606,7 @@ public final class AppUpdater: ObservableObject {
         if currentBundleURL.pathExtension == "app" {
             return currentBundleURL
         }
-        return URL(fileURLWithPath: "/Applications/KKvoice.app", isDirectory: true)
+        return URL(fileURLWithPath: "/Applications/kkMic.app", isDirectory: true)
     }
 
     nonisolated internal static func makeRelaunchScript(
@@ -619,8 +619,10 @@ public final class AppUpdater: ObservableObject {
         let target = DriverInstaller.shellSingleQuoted(targetAppPath)
         let targetDir = DriverInstaller.shellSingleQuoted((targetAppPath as NSString).deletingLastPathComponent)
         let stageRoot = DriverInstaller.shellSingleQuoted(stagingRootPath)
+        let backupApp = DriverInstaller.shellSingleQuoted((stagingRootPath as NSString).appendingPathComponent("previous-kkMic.app"))
+        let ownerSpec = "\(getuid()):\(getgid())"
 
-        let adminCommand = "/bin/rm -rf \(target) && /usr/bin/ditto \(staged) \(target) && (/usr/bin/xattr -dr com.apple.quarantine \(target) || true)"
+        let adminCommand = "/bin/rm -rf \(target) && /usr/bin/ditto \(staged) \(target) && /usr/sbin/chown -R \(ownerSpec) \(target) && (/usr/bin/xattr -dr com.apple.quarantine \(target) || true)"
         let escapedAdminCommand = DriverInstaller.appleScriptStringEscaped(adminCommand)
 
         return """
@@ -633,11 +635,18 @@ public final class AppUpdater: ObservableObject {
           fi
           /bin/sleep 0.25
         done
-        if [ -w \(targetDir) ] && ( [ ! -e \(target) ] || [ -w \(target) ] ); then
-          /bin/rm -rf \(target)
-          /usr/bin/ditto \(staged) \(target)
-          /usr/bin/xattr -dr com.apple.quarantine \(target) 2>/dev/null || true
-        else
+        replaced=0
+        if [ -w \(targetDir) ]; then
+          if [ ! -e \(target) ] || /bin/rm -rf \(target) 2>/dev/null || /bin/mv \(target) \(backupApp) 2>/dev/null; then
+            if /usr/bin/ditto \(staged) \(target) 2>/dev/null; then
+              /usr/bin/xattr -dr com.apple.quarantine \(target) 2>/dev/null || true
+              replaced=1
+            elif [ -e \(backupApp) ] && [ ! -e \(target) ]; then
+              /bin/mv \(backupApp) \(target) 2>/dev/null || true
+            fi
+          fi
+        fi
+        if [ "$replaced" -ne 1 ]; then
           /usr/bin/osascript -e "do shell script \\"\(escapedAdminCommand)\\" with administrator privileges"
         fi
         /bin/rm -rf \(stageRoot) 2>/dev/null || true
@@ -694,7 +703,7 @@ public final class AppUpdater: ObservableObject {
            let short = dict["CFBundleShortVersionString"] as? String {
             return short.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "1.0.2"
+        return "1.1.2"
     }
 
     @Sendable
@@ -702,7 +711,7 @@ public final class AppUpdater: ObservableObject {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("KKvoice", forHTTPHeaderField: "User-Agent")
+        request.setValue("kkMic", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw AppUpdaterError.invalidReleaseResponse
@@ -717,7 +726,7 @@ public final class AppUpdater: ObservableObject {
     ) async throws -> URL {
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
-        request.setValue("KKvoice", forHTTPHeaderField: "User-Agent")
+        request.setValue("kkMic", forHTTPHeaderField: "User-Agent")
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -726,7 +735,7 @@ public final class AppUpdater: ObservableObject {
 
         let expectedLength = response.expectedContentLength
         let destURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("KKvoice-download-\(UUID().uuidString).zip")
+            .appendingPathComponent("kkMic-download-\(UUID().uuidString).zip")
         FileManager.default.createFile(atPath: destURL.path, contents: nil)
         let handle = try FileHandle(forWritingTo: destURL)
         defer { try? handle.close() }
@@ -761,7 +770,7 @@ public final class AppUpdater: ObservableObject {
     public func presentUpdateAlert(for info: ReleaseInfo) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "发现新版本 KKvoice v\(info.version)"
+        alert.messageText = "发现新版本 kkMic v\(info.version)"
         let trimmedNotes = info.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         let notesPreview: String
         if trimmedNotes.isEmpty {
@@ -783,7 +792,7 @@ public final class AppUpdater: ObservableObject {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "当前已是最新版本"
-        alert.informativeText = "KKvoice v\(version) 已是最新发布的版本。"
+        alert.informativeText = "kkMic v\(version) 已是最新发布的版本。"
         alert.addButton(withTitle: "好")
         alert.window.appearance = AppModel.currentWindowAppearance
         NSApplication.shared.activate(ignoringOtherApps: true)

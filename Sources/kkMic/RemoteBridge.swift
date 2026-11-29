@@ -32,12 +32,12 @@ final class RemoteBridge {
     private var input: Pipe?
     private var output: Pipe?
     private var decoder = JSONLineDecoder()
-    private let readingQueue = DispatchQueue(label: "local.kkvoice.helper-output")
+    private let readingQueue = DispatchQueue(label: "local.kkmic.helper-output")
 
     func start(helperURL: URL, keyboardKey: String? = nil, keyboardModifiers: [String] = [], keyboardPassThrough: Bool = false) throws {
         guard process == nil else { return }
         guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
-            throw NSError(domain: "KKvoice.RemoteBridge", code: 1,
+            throw NSError(domain: "kkMic.RemoteBridge", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "找不到后台助手，请重新构建"])
         }
         let child = Process()
@@ -88,7 +88,7 @@ final class RemoteBridge {
 
     func send(_ message: [String: Any]) throws {
         guard let input, process?.isRunning == true else {
-            throw NSError(domain: "KKvoice.RemoteBridge", code: 2,
+            throw NSError(domain: "kkMic.RemoteBridge", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "后台助手未运行"])
         }
         var line = try JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])

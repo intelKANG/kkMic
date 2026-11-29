@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import KKvoice
+@testable import kkMic
 
 @MainActor
 final class AppUpdaterTests: XCTestCase {
@@ -11,9 +11,9 @@ final class AppUpdaterTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kkvoice-app-updater-tests.\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("kkmic-app-updater-tests.\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
-        suiteName = "local.kkvoice.updatertests.\(UUID().uuidString)"
+        suiteName = "local.kkmic.updatertests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)!
     }
 
@@ -45,11 +45,11 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertNil(SemanticVersion("0.1.0-"))
     }
 
-    func testParseLatestReleasePrioritizesKKvoiceZipAsset() throws {
+    func testParseLatestReleasePrioritizeskkMicZipAsset() throws {
         let json = """
         {
           "tag_name": "v0.2.0",
-          "html_url": "https://github.com/intelKANG/KKvoice/releases/tag/v0.2.0",
+          "html_url": "https://github.com/intelKANG/kkMic/releases/tag/v0.2.0",
           "body": "新增自动更新与蓝牙配对提示",
           "assets": [
             {
@@ -57,8 +57,8 @@ final class AppUpdaterTests: XCTestCase {
               "browser_download_url": "https://example.com/debug-symbols.zip"
             },
             {
-              "name": "KKvoice-0.2.0.zip",
-              "browser_download_url": "https://example.com/KKvoice-0.2.0.zip"
+              "name": "kkMic-0.2.0.zip",
+              "browser_download_url": "https://example.com/kkMic-0.2.0.zip"
             }
           ]
         }
@@ -67,17 +67,17 @@ final class AppUpdaterTests: XCTestCase {
         let info = try AppUpdater.parseLatestRelease(from: json)
         XCTAssertEqual(info.version, "0.2.0")
         XCTAssertEqual(info.tagName, "v0.2.0")
-        XCTAssertEqual(info.assetName, "KKvoice-0.2.0.zip")
-        XCTAssertEqual(info.downloadURL.absoluteString, "https://example.com/KKvoice-0.2.0.zip")
+        XCTAssertEqual(info.assetName, "kkMic-0.2.0.zip")
+        XCTAssertEqual(info.downloadURL.absoluteString, "https://example.com/kkMic-0.2.0.zip")
         XCTAssertEqual(info.notes, "新增自动更新与蓝牙配对提示")
-        XCTAssertEqual(info.htmlURL.absoluteString, "https://github.com/intelKANG/KKvoice/releases/tag/v0.2.0")
+        XCTAssertEqual(info.htmlURL.absoluteString, "https://github.com/intelKANG/kkMic/releases/tag/v0.2.0")
     }
 
     func testParseLatestReleaseThrowsWhenNoZipAssetPresent() {
         let json = """
         {
           "tag_name": "v0.2.0",
-          "html_url": "https://github.com/intelKANG/KKvoice/releases/tag/v0.2.0",
+          "html_url": "https://github.com/intelKANG/kkMic/releases/tag/v0.2.0",
           "body": "No zip",
           "assets": [
             {
@@ -97,12 +97,12 @@ final class AppUpdaterTests: XCTestCase {
         let releaseJSON = """
         {
           "tag_name": "v0.1.1",
-          "html_url": "https://github.com/intelKANG/KKvoice/releases/tag/v0.1.1",
+          "html_url": "https://github.com/intelKANG/kkMic/releases/tag/v0.1.1",
           "body": "修复问题并支持一键更新",
           "assets": [
             {
-              "name": "KKvoice-0.1.1.zip",
-              "browser_download_url": "https://example.com/KKvoice-0.1.1.zip"
+              "name": "kkMic-0.1.1.zip",
+              "browser_download_url": "https://example.com/kkMic-0.1.1.zip"
             }
           ]
         }
@@ -158,13 +158,13 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     func testInstallUpdateExtractsVerifiesBundleAndLaunchesReplacement() async throws {
-        // Create a valid signed dummy KKvoice.app inside a zip archive
+        // Create a valid signed dummy kkMic.app inside a zip archive
         let buildArea = tempRoot.appendingPathComponent("build-area", isDirectory: true)
-        let dummyApp = buildArea.appendingPathComponent("KKvoice.app", isDirectory: true)
+        let dummyApp = buildArea.appendingPathComponent("kkMic.app", isDirectory: true)
         let macOSDir = dummyApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
         try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
 
-        let execURL = macOSDir.appendingPathComponent("KKvoice")
+        let execURL = macOSDir.appendingPathComponent("kkMic")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: execURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: execURL.path)
 
@@ -172,9 +172,9 @@ final class AppUpdaterTests: XCTestCase {
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         <plist version="1.0"><dict>
-        <key>CFBundleExecutable</key><string>KKvoice</string>
+        <key>CFBundleExecutable</key><string>kkMic</string>
         <key>CFBundleIdentifier</key><string>local.kkvoice.app</string>
-        <key>CFBundleName</key><string>KKvoice</string>
+        <key>CFBundleName</key><string>kkMic</string>
         <key>CFBundlePackageType</key><string>APPL</string>
         <key>CFBundleShortVersionString</key><string>0.2.0</string>
         <key>CFBundleVersion</key><string>2</string>
@@ -190,7 +190,7 @@ final class AppUpdaterTests: XCTestCase {
         signProc.waitUntilExit()
         XCTAssertEqual(signProc.terminationStatus, 0)
 
-        let zipURL = tempRoot.appendingPathComponent("KKvoice-0.2.0.zip")
+        let zipURL = tempRoot.appendingPathComponent("kkMic-0.2.0.zip")
         let dittoProc = Process()
         dittoProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         dittoProc.arguments = ["-c", "-k", "--keepParent", dummyApp.path, zipURL.path]
@@ -198,7 +198,7 @@ final class AppUpdaterTests: XCTestCase {
         dittoProc.waitUntilExit()
         XCTAssertEqual(dittoProc.terminationStatus, 0)
 
-        let currentAppURL = tempRoot.appendingPathComponent("Current/KKvoice.app", isDirectory: true)
+        let currentAppURL = tempRoot.appendingPathComponent("Current/kkMic.app", isDirectory: true)
         final class LaunchCapture: @unchecked Sendable {
             var launchedTargetPath: String?
             var verifiedStagedAppExists = false
@@ -221,7 +221,7 @@ final class AppUpdaterTests: XCTestCase {
             bundleVerifier: AppUpdater.verifyExtractedAppBundle,
             installerLauncher: { stagedApp, targetApp, stageRoot in
                 capture.verifiedStagedAppExists = FileManager.default.fileExists(
-                    atPath: stagedApp.appendingPathComponent("Contents/MacOS/KKvoice").path
+                    atPath: stagedApp.appendingPathComponent("Contents/MacOS/kkMic").path
                 )
                 capture.launchedTargetPath = targetApp.path
                 let script = AppUpdater.makeRelaunchScript(
@@ -232,6 +232,8 @@ final class AppUpdaterTests: XCTestCase {
                 )
                 XCTAssertTrue(script.contains("/usr/bin/ditto"))
                 XCTAssertTrue(script.contains("/usr/bin/open"))
+                XCTAssertTrue(script.contains("previous-kkMic.app"))
+                XCTAssertTrue(script.contains("/usr/sbin/chown -R"))
                 try? FileManager.default.removeItem(at: stageRoot)
             },
             enablePeriodicTimer: false
@@ -240,8 +242,8 @@ final class AppUpdaterTests: XCTestCase {
         let releaseInfo = ReleaseInfo(
             version: "0.2.0",
             tagName: "v0.2.0",
-            downloadURL: URL(string: "https://example.com/KKvoice-0.2.0.zip")!,
-            assetName: "KKvoice-0.2.0.zip",
+            downloadURL: URL(string: "https://example.com/kkMic-0.2.0.zip")!,
+            assetName: "kkMic-0.2.0.zip",
             notes: "Update notes",
             htmlURL: AppUpdater.releasesPageURL
         )
@@ -266,10 +268,11 @@ final class AppUpdaterTests: XCTestCase {
         """
         try Data(wrongPlist.utf8).write(to: wrongApp.appendingPathComponent("Contents/Info.plist"))
 
+        XCTAssertEqual(AppUpdater.expectedBundleIdentifier, "local.kkvoice.app")
         XCTAssertThrowsError(
             try AppUpdater.verifyExtractedAppBundle(
                 at: wrongApp,
-                currentBundleURL: URL(fileURLWithPath: "/Applications/KKvoice.app")
+                currentBundleURL: URL(fileURLWithPath: "/Applications/kkMic.app")
             )
         ) { error in
             XCTAssertEqual(error as? AppUpdaterError, .bundleIdentifierMismatch(found: "com.malicious.other"))
