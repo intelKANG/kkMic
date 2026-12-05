@@ -133,23 +133,32 @@ public enum AppUpdaterError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidReleaseResponse:
-            return "无法解析 GitHub 版本信息。"
+            return L10n.t("无法解析 GitHub 版本信息。", "Unable to parse GitHub release information.")
         case .noDownloadAssetFound:
-            return "未在发布版本中找到可下载的 .zip 安装包。"
+            return L10n.t("未在发布版本中找到可下载的 .zip 安装包。", "No downloadable .zip package found in this release.")
         case .downloadFailed(let message):
-            return "下载更新包失败：\(message)"
+            return L10n.f("下载更新包失败：%@", "Failed to download update: %@", message)
         case .extractionFailed(let message):
-            return "解压更新包失败：\(message)"
+            return L10n.f("解压更新包失败：%@", "Failed to extract update archive: %@", message)
         case .appBundleNotFoundInArchive:
-            return "更新压缩包中未找到 kkMic.app。"
+            return L10n.t("更新压缩包中未找到 kkMic.app。", "kkMic.app was not found in the update archive.")
         case .bundleIdentifierMismatch(let found):
-            return "更新包校验未通过（Bundle ID 不匹配：\(found ?? "未知")）。"
+            return L10n.f(
+                "更新包校验未通过（Bundle ID 不匹配：%@）。",
+                "Update verification failed (Bundle ID mismatch: %@).",
+                found ?? L10n.t("未知", "unknown")
+            )
         case .codeSignatureVerificationFailed(let message):
-            return "更新包签名校验未通过：\(message)"
+            return L10n.f("更新包签名校验未通过：%@", "Update code signature verification failed: %@", message)
         case .teamIdentifierMismatch(let expected, let found):
-            return "更新包开发者团队签名不匹配（期望 \(expected)，实际 \(found ?? "无")）。"
+            return L10n.f(
+                "更新包开发者团队签名不匹配（期望 %@，实际 %@）。",
+                "Update developer team mismatch (expected %@, found %@).",
+                expected,
+                found ?? L10n.t("无", "none")
+            )
         case .relaunchScriptFailed(let message):
-            return "启动更新替换流程失败：\(message)"
+            return L10n.f("启动更新替换流程失败：%@", "Failed to start update installer: %@", message)
         }
     }
 }
@@ -281,18 +290,18 @@ public final class AppUpdater: ObservableObject {
     public var statusSummaryText: String {
         switch state {
         case .idle:
-            return "当前版本 v\(currentVersionString)"
+            return L10n.f("当前版本 v%@", "Current version v%@", currentVersionString)
         case .checking:
-            return "正在检查更新…"
+            return L10n.t("正在检查更新…", "Checking for updates…")
         case .upToDate(let version):
-            return "已是最新版本（v\(version)）"
+            return L10n.f("已是最新版本（v%@）", "Up to date (v%@)", version)
         case .updateAvailable(let info):
-            return "发现新版本 v\(info.version)"
+            return L10n.f("发现新版本 v%@", "Update available: v%@", info.version)
         case .downloading(let progress, let version):
             let pct = Int((min(max(progress, 0.0), 1.0) * 100.0).rounded())
-            return "正在下载 v\(version)（\(pct)%）…"
+            return L10n.f("正在下载 v%@（%d%%）…", "Downloading v%@ (%d%%)…", version, pct)
         case .installing(let version):
-            return "正在安装 v\(version) 并重启…"
+            return L10n.f("正在安装 v%@ 并重启…", "Installing v%@ and relaunching…", version)
         case .failed(let message):
             return message
         }
@@ -388,7 +397,7 @@ public final class AppUpdater: ObservableObject {
         } catch {
             if userInitiated {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                state = .failed("检查更新失败：\(message)")
+                state = .failed(L10n.f("检查更新失败：%@", "Update check failed: %@", message))
             } else {
                 // Silent background checks should not leave an alarming error banner on transient offline states.
                 state = latestAvailableRelease.map(State.updateAvailable) ?? .idle
@@ -703,7 +712,7 @@ public final class AppUpdater: ObservableObject {
            let short = dict["CFBundleShortVersionString"] as? String {
             return short.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "1.1.2"
+        return "1.2.0"
     }
 
     @Sendable
@@ -730,7 +739,7 @@ public final class AppUpdater: ObservableObject {
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw AppUpdaterError.downloadFailed("HTTP 状态异常")
+            throw AppUpdaterError.downloadFailed(L10n.t("HTTP 状态异常", "Unexpected HTTP status"))
         }
 
         let expectedLength = response.expectedContentLength
@@ -770,19 +779,25 @@ public final class AppUpdater: ObservableObject {
     public func presentUpdateAlert(for info: ReleaseInfo) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "发现新版本 kkMic v\(info.version)"
+        alert.messageText = L10n.f("发现新版本 kkMic v%@", "Update Available: kkMic v%@", info.version)
         let trimmedNotes = info.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         let notesPreview: String
         if trimmedNotes.isEmpty {
-            notesPreview = "包含功能改进与问题修复。"
+            notesPreview = L10n.t("包含功能改进与问题修复。", "Includes improvements and bug fixes.")
         } else if trimmedNotes.count > 360 {
             notesPreview = String(trimmedNotes.prefix(360)) + "…"
         } else {
             notesPreview = trimmedNotes
         }
-        alert.informativeText = "当前版本：v\(currentVersionString)\n最新版本：v\(info.version)\n\n\(notesPreview)"
-        alert.addButton(withTitle: "一键更新")
-        alert.addButton(withTitle: "稍后")
+        alert.informativeText = L10n.f(
+            "当前版本：v%@\n最新版本：v%@\n\n%@",
+            "Current version: v%@\nLatest version: v%@\n\n%@",
+            currentVersionString,
+            info.version,
+            notesPreview
+        )
+        alert.addButton(withTitle: L10n.t("一键更新", "Update Now"))
+        alert.addButton(withTitle: L10n.t("稍后", "Later"))
         alert.window.appearance = AppModel.currentWindowAppearance
         NSApplication.shared.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn
@@ -791,9 +806,13 @@ public final class AppUpdater: ObservableObject {
     public func presentUpToDateAlert(version: String) {
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "当前已是最新版本"
-        alert.informativeText = "kkMic v\(version) 已是最新发布的版本。"
-        alert.addButton(withTitle: "好")
+        alert.messageText = L10n.t("当前已是最新版本", "You're Up to Date")
+        alert.informativeText = L10n.f(
+            "kkMic v%@ 已是最新发布的版本。",
+            "kkMic v%@ is the latest available version.",
+            version
+        )
+        alert.addButton(withTitle: L10n.t("好", "OK"))
         alert.window.appearance = AppModel.currentWindowAppearance
         NSApplication.shared.activate(ignoringOtherApps: true)
         _ = alert.runModal()

@@ -24,7 +24,7 @@ struct SnapNoteView: View {
 
     private var effectiveShortcutText: String {
         guard let raw = draftShortcut ?? model.snapNoteShortcut else {
-            return "未设置"
+            return L10n.t("未设置", "Not Set")
         }
         return ShortcutDefinition.displayString(forEncoded: raw)
     }
@@ -147,10 +147,10 @@ struct SnapNoteView: View {
     private var configurationCard: some View {
         Card(padding: DS.s16) {
             VStack(alignment: .leading, spacing: 10) {
-                SectionHeader("快速笔记设置", systemImage: "note.text.badge.plus") {
+                SectionHeader(L10n.t("快速笔记设置", "Quick Note Settings"), systemImage: "note.text.badge.plus") {
                     if model.isControlsLocked {
                         StatusPill(
-                            title: "收音中不可修改",
+                            title: L10n.t("收音中不可修改", "Locked while recording"),
                             tone: .warning,
                             systemImage: "lock.fill"
                         )
@@ -159,14 +159,15 @@ struct SnapNoteView: View {
                             Button {
                                 model.openSnapNoteWebsite()
                             } label: {
-                                Label("闪念笔记官网", systemImage: "arrow.up.right.square")
+                                Label(L10n.t("闪念笔记官网", "SnapNote Website"), systemImage: "arrow.up.right.square")
                             }
                             .controlSize(.small)
-                            .help("打开闪念笔记官方网站")
+                            .fixedSize()
+                            .help(L10n.t("打开闪念笔记官方网站", "Open the SnapNote website"))
 
                             let isConfigured = model.hasSnapNoteToken && model.snapNoteShortcut != nil
                             StatusPill(
-                                title: isConfigured ? "已配置" : "待配置",
+                                title: isConfigured ? L10n.t("已配置", "Configured") : L10n.t("待配置", "Not Configured"),
                                 tone: isConfigured ? .connected : .disconnected
                             )
                         }
@@ -175,7 +176,7 @@ struct SnapNoteView: View {
 
                 CardDivider()
 
-                LabeledRow("笔记软件", systemImage: "app.badge.checkmark") {
+                LabeledRow(L10n.t("笔记软件", "Notes App"), systemImage: "app.badge.checkmark") {
                     Menu {
                         ForEach(QuickNoteProvider.allCases) { provider in
                             Button {
@@ -206,8 +207,8 @@ struct SnapNoteView: View {
                     CardDivider()
 
                     LabeledRow(
-                        "MCP 地址",
-                        subtitle: "本机或局域网 MCP 接口，含端口号（默认 31090）",
+                        L10n.t("MCP 地址", "MCP Endpoint"),
+                        subtitle: L10n.t("本机或局域网 MCP 接口，含端口号（默认 31090）", "Local or LAN MCP endpoint with port (default 31090)"),
                         systemImage: "network"
                     ) {
                         TextField(AppModel.defaultSnapNoteEndpoint, text: $draftEndpoint)
@@ -221,7 +222,9 @@ struct SnapNoteView: View {
 
                     LabeledRow("Token", systemImage: "lock.rectangle") {
                         SecureField(
-                            model.hasSnapNoteToken ? "已保存，留空不修改" : "输入 Token",
+                            model.hasSnapNoteToken
+                                ? L10n.t("已保存，留空不修改", "Saved — leave blank to keep")
+                                : L10n.t("输入 Token", "Enter Token"),
                             text: $tokenInput
                         )
                         .textFieldStyle(.roundedBorder)
@@ -232,8 +235,8 @@ struct SnapNoteView: View {
                     CardDivider()
 
                     LabeledRow(
-                        "新建快捷键",
-                        subtitle: "需与闪念笔记内一致",
+                        L10n.t("新建快捷键", "New Note Shortcut"),
+                        subtitle: L10n.t("需与闪念笔记内一致", "Must match the shortcut configured in SnapNote"),
                         systemImage: "keyboard.badge.ellipsis"
                     ) {
                         HStack(spacing: DS.s8) {
@@ -253,13 +256,14 @@ struct SnapNoteView: View {
                                         .strokeBorder(DS.border, lineWidth: 1)
                                 )
 
-                            Button("录制…") {
+                            Button(L10n.t("录制…", "Record…")) {
                                 if let picked = model.pickSnapNoteShortcut(currentEncoded: draftShortcut) {
                                     draftShortcut = picked
                                 }
                             }
+                            .fixedSize()
                             .disabled(model.isControlsLocked)
-                            .help("录制快捷键")
+                            .help(L10n.t("录制快捷键", "Record shortcut"))
                         }
                         .frame(width: Self.controlColumnWidth, alignment: .trailing)
                     }
@@ -268,11 +272,13 @@ struct SnapNoteView: View {
                 CardDivider()
 
                 LabeledRow(
-                    "标签",
-                    subtitle: draftProvider == .appleNotes ? "新建备忘录后自动写入 #标签（1–20 字）" : "新建笔记后自动添加（1–20 字）",
+                    L10n.t("标签", "Tag"),
+                    subtitle: draftProvider == .appleNotes
+                        ? L10n.t("新建备忘录后自动写入 #标签（1–20 字）", "Automatically appends #tag to new notes (1–20 chars)")
+                        : L10n.t("新建笔记后自动添加（1–20 字）", "Automatically added to new notes (1–20 chars)"),
                     systemImage: "tag"
                 ) {
-                    TextField("闪念", text: $draftTag)
+                    TextField(L10n.t("闪念", "QuickNote"), text: $draftTag)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: Self.controlColumnWidth)
                         .disabled(model.isControlsLocked)
@@ -293,7 +299,7 @@ struct SnapNoteView: View {
                         } else {
                             HStack(spacing: 6) {
                                 StatusDot(tone: .warning, size: 7)
-                                Text("有未保存修改")
+                                Text(L10n.t("有未保存修改", "Unsaved changes"))
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -302,22 +308,24 @@ struct SnapNoteView: View {
 
                         Spacer()
 
-                        Button("放弃") {
+                        Button(L10n.t("放弃", "Discard")) {
                             withAnimation(DS.stateAnimation) {
                                 tokenInput = ""
                                 loadFromModel()
                             }
                         }
+                        .fixedSize()
                         .disabled(model.isControlsLocked)
-                        .help("放弃未保存的修改")
+                        .help(L10n.t("放弃未保存的修改", "Discard unsaved changes"))
 
-                        Button("保存") {
+                        Button(L10n.t("保存", "Save")) {
                             performSave()
                         }
                         .buttonStyle(.borderedProminent)
+                        .fixedSize()
                         .keyboardShortcut(.defaultAction)
                         .disabled(model.isControlsLocked)
-                        .help("保存设置")
+                        .help(L10n.t("保存设置", "Save settings"))
                     }
                     .transition(.opacity)
                 }
@@ -333,8 +341,14 @@ struct SnapNoteView: View {
 
             Text(
                 draftProvider == .appleNotes
-                    ? "在「按键」页将任意按键设为「新建快速笔记」，按下后自动打开 Apple 备忘录并写入 #标签。"
-                    : "在「按键」页将任意按键设为「新建快速笔记」，按下后发送快捷键新建笔记并通过 MCP 自动打标签。"
+                    ? L10n.t(
+                        "在「按键」页将任意按键设为「新建快速笔记」，按下后自动打开 Apple 备忘录并写入 #标签。",
+                        "Assign any remote button to \"New Quick Note\" in Buttons to open Apple Notes and insert #tag automatically."
+                    )
+                    : L10n.t(
+                        "在「按键」页将任意按键设为「新建快速笔记」，按下后发送快捷键新建笔记并通过 MCP 自动打标签。",
+                        "Assign any remote button to \"New Quick Note\" in Buttons to send the shortcut and apply the tag via MCP."
+                    )
             )
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -342,7 +356,7 @@ struct SnapNoteView: View {
 
             Spacer(minLength: DS.s8)
 
-            Button("前往按键页") {
+            Button(L10n.t("前往按键页", "Open Buttons")) {
                 model.requestSelectTab(.mappings)
             }
             .controlSize(.small)

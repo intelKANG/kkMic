@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 
 enum RecordingSoundTheme: String, CaseIterable, Identifiable {
@@ -13,12 +14,12 @@ enum RecordingSoundTheme: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .crisp: return "清脆"
-        case .droplet: return "水滴"
-        case .woodblock: return "木鱼"
-        case .chime: return "风铃"
-        case .synth: return "未来"
-        case .tap: return "轻叩"
+        case .crisp: return L10n.t("清脆", "Crisp")
+        case .droplet: return L10n.t("水滴", "Droplet")
+        case .woodblock: return L10n.t("木鱼", "Woodblock")
+        case .chime: return L10n.t("风铃", "Chime")
+        case .synth: return L10n.t("未来", "Synth")
+        case .tap: return L10n.t("轻叩", "Tap")
         }
     }
 }
@@ -41,11 +42,32 @@ final class SoundCuePlayer {
     }
 
     private var cache: [CacheKey: Data] = [:]
-    private var activeSound: NSSound?
+    private var players: [CacheKey: AVAudioPlayer] = [:]
+    private var activePlayer: AVAudioPlayer?
 
     private init() {}
 
+    func prewarm(theme: RecordingSoundTheme = .crisp) {
+        _ = preparedPlayer(for: .start, theme: theme)
+        _ = preparedPlayer(for: .stop, theme: theme)
+        _ = preparedPlayer(for: .cancel, theme: theme)
+    }
+
     func play(_ cue: Cue, theme: RecordingSoundTheme = .crisp) {
+        guard let player = preparedPlayer(for: cue, theme: theme) else { return }
+        if let active = activePlayer, active !== player {
+            active.stop()
+            active.currentTime = 0
+        } else if player.isPlaying {
+            player.stop()
+        }
+        player.currentTime = 0
+        player.volume = 0.78
+        activePlayer = player
+        player.play()
+    }
+
+    private func preparedPlayer(for cue: Cue, theme: RecordingSoundTheme) -> AVAudioPlayer? {
         let cueID: Int
         switch cue {
         case .start: cueID = 0
@@ -53,18 +75,21 @@ final class SoundCuePlayer {
         case .cancel: cueID = 2
         }
         let key = CacheKey(theme: theme, cue: cueID)
+        if let cached = players[key] {
+            return cached
+        }
         let data: Data
-        if let cached = cache[key] {
-            data = cached
+        if let cachedData = cache[key] {
+            data = cachedData
         } else {
             data = Self.buildWAV(theme: theme, cue: cue)
             cache[key] = data
         }
-        activeSound?.stop()
-        guard let sound = NSSound(data: data) else { return }
-        sound.volume = 0.78
-        activeSound = sound
-        sound.play()
+        guard let player = try? AVAudioPlayer(data: data) else { return nil }
+        player.volume = 0.78
+        player.prepareToPlay()
+        players[key] = player
+        return player
     }
 
     private static func buildWAV(theme: RecordingSoundTheme, cue: Cue) -> Data {
@@ -109,7 +134,7 @@ final class SoundCuePlayer {
     }
 
     private static func makeSingleToneWAV(freq: Double, duration: Double, amplitude: Double) -> Data {
-        let sampleRate = 44_100
+        let sampleRate = 48_000
         let count = Int(Double(sampleRate) * duration)
         var samples = [Int16](repeating: 0, count: count)
         for i in 0..<count {
@@ -129,7 +154,7 @@ final class SoundCuePlayer {
         gap: Double,
         amplitude: Double
     ) -> Data {
-        let sampleRate = 44_100
+        let sampleRate = 48_000
         let n1 = Int(Double(sampleRate) * noteDuration)
         let ng = Int(Double(sampleRate) * gap)
         let n2 = Int(Double(sampleRate) * noteDuration)
@@ -155,7 +180,7 @@ final class SoundCuePlayer {
     }
 
     private static func makeGlideWAV(startFreq: Double, endFreq: Double, duration: Double, amplitude: Double) -> Data {
-        let sampleRate = 44_100
+        let sampleRate = 48_000
         let count = Int(Double(sampleRate) * duration)
         var samples = [Int16](repeating: 0, count: count)
         var phase = 0.0
@@ -179,7 +204,7 @@ final class SoundCuePlayer {
         decay: Double,
         amplitude: Double
     ) -> Data {
-        let sampleRate = 44_100
+        let sampleRate = 48_000
         let count = Int(Double(sampleRate) * duration)
         var samples = [Int16](repeating: 0, count: count)
         for i in 0..<count {
@@ -194,7 +219,7 @@ final class SoundCuePlayer {
     }
 
     private static func makeChordWAV(freqs: [Double], duration: Double, decay: Double, amplitude: Double) -> Data {
-        let sampleRate = 44_100
+        let sampleRate = 48_000
         let count = Int(Double(sampleRate) * duration)
         var samples = [Int16](repeating: 0, count: count)
         let norm = Double(max(1, freqs.count))
@@ -213,7 +238,7 @@ final class SoundCuePlayer {
     }
 
     private static func makeSynthWAV(startFreq: Double, endFreq: Double, duration: Double, amplitude: Double) -> Data {
-        let sampleRate = 44_100
+        let sampleRate = 48_000
         let count = Int(Double(sampleRate) * duration)
         var samples = [Int16](repeating: 0, count: count)
         var phase = 0.0

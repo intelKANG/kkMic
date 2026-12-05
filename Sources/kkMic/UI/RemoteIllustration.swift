@@ -3,12 +3,13 @@ import SwiftUI
 /// Pure-SwiftUI illustration of the Chromecast with Google TV voice remote,
 /// modeled after the physical hardware layout:
 /// - Top large circular D-pad ring (`03` up, `04` down, `05` left, `06` right) + center OK (`07`)
-/// - 2×3 circular buttons: Back (`0B`), Google Assistant (`voice`),
+/// - 2×3 circular buttons: Back (`0B`), Google Assistant (`09` / `voice`),
 ///   Home (`0A`), Mute (`08`), YouTube (`0E`), NETFLIX (`0F`)
 /// - Bottom recessed horizontal groove: Power (`01`), status LED, Input (`11`)
 /// - Right-edge volume rocker (`0C` volume +, `0D` volume -)
 struct RemoteIllustration: View {
     var highlighted: String? = nil
+    var primaryVoiceID: String? = nil
     var compact: Bool = false
     var onTap: ((String) -> Void)? = nil
 
@@ -43,7 +44,7 @@ struct RemoteIllustration: View {
         case "06": pt = CGPoint(x: cx + 45, y: dpadY)
         case "07": pt = CGPoint(x: cx, y: dpadY)
         case "0B": pt = CGPoint(x: cx - 31.5, y: bodyTopY + 190)
-        case "voice": pt = CGPoint(x: cx + 31.5, y: bodyTopY + 190)
+        case "09", "voice": pt = CGPoint(x: cx + 31.5, y: bodyTopY + 190)
         case "0A": pt = CGPoint(x: cx - 31.5, y: bodyTopY + 250)
         case "08": pt = CGPoint(x: cx + 31.5, y: bodyTopY + 250)
         case "0E": pt = CGPoint(x: cx - 31.5, y: bodyTopY + 310)
@@ -78,7 +79,7 @@ struct RemoteIllustration: View {
             height: compact ? 176 : 420
         )
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("遥控器")
+        .accessibilityLabel(L10n.t("遥控器", "Remote"))
     }
 
     @ViewBuilder
@@ -95,7 +96,7 @@ struct RemoteIllustration: View {
             // 1. Side volume rockers (tucked cleanly along the right edge of the pill body)
             sideVolumeButton(
                 id: "0C",
-                label: "音量＋",
+                label: L10n.t("音量＋", "Vol +"),
                 symbol: "+",
                 centerX: (Self.bodyCenterX + Self.bodyWidth / 2 + 0.5) * scale,
                 centerY: (Self.bodyTopY + 124) * scale,
@@ -105,7 +106,7 @@ struct RemoteIllustration: View {
             )
             sideVolumeButton(
                 id: "0D",
-                label: "音量－",
+                label: L10n.t("音量－", "Vol −"),
                 symbol: "−",
                 centerX: (Self.bodyCenterX + Self.bodyWidth / 2 + 0.5) * scale,
                 centerY: (Self.bodyTopY + 162) * scale,
@@ -149,7 +150,7 @@ struct RemoteIllustration: View {
             // Row 1: Back (0B) & Google Assistant (voice)
             roundSurfaceButton(
                 id: "0B",
-                accessibilityTitle: "返回",
+                accessibilityTitle: L10n.t("返回", "Back"),
                 centerX: leftX,
                 centerY: (Self.bodyTopY + 190) * scale,
                 diameter: roundDiameter,
@@ -181,7 +182,7 @@ struct RemoteIllustration: View {
 
             roundSurfaceButton(
                 id: "08",
-                accessibilityTitle: "静音",
+                accessibilityTitle: L10n.t("静音", "Mute"),
                 centerX: rightX,
                 centerY: (Self.bodyTopY + 250) * scale,
                 diameter: roundDiameter,
@@ -253,7 +254,7 @@ struct RemoteIllustration: View {
             // 4 Directional Sectors (03 Up, 06 Right, 04 Down, 05 Left)
             dpadSector(
                 id: "03",
-                label: "方向上",
+                label: L10n.t("方向上", "Up"),
                 startDegrees: -135,
                 endDegrees: -45,
                 outerR: outerR,
@@ -263,7 +264,7 @@ struct RemoteIllustration: View {
             )
             dpadSector(
                 id: "06",
-                label: "方向右",
+                label: L10n.t("方向右", "Right"),
                 startDegrees: -45,
                 endDegrees: 45,
                 outerR: outerR,
@@ -273,7 +274,7 @@ struct RemoteIllustration: View {
             )
             dpadSector(
                 id: "04",
-                label: "方向下",
+                label: L10n.t("方向下", "Down"),
                 startDegrees: 45,
                 endDegrees: 135,
                 outerR: outerR,
@@ -283,7 +284,7 @@ struct RemoteIllustration: View {
             )
             dpadSector(
                 id: "05",
-                label: "方向左",
+                label: L10n.t("方向左", "Left"),
                 startDegrees: 135,
                 endDegrees: 225,
                 outerR: outerR,
@@ -295,32 +296,49 @@ struct RemoteIllustration: View {
             // Center OK button (07)
             let okActive = isActive("07")
             let okHovered = isHovered("07")
-            Circle()
-                .fill(okActive ? Color.accentColor.opacity(0.24) : dpadCenterFill(hovered: okHovered))
-                .frame(width: innerR * 2, height: innerR * 2)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            okActive ? Color.accentColor : buttonStrokeColor,
-                            lineWidth: (okActive ? 2.0 : 1.0) * scale
-                        )
-                )
-                .shadow(
-                    color: okActive ? Color.accentColor.opacity(0.35) : .clear,
-                    radius: 5 * scale
-                )
-                .contentShape(Circle())
-                .onTapGesture {
-                    onTap?("07")
+            let isPrimaryVoiceOK = (primaryVoiceID?.uppercased() == "07")
+            ZStack {
+                Circle()
+                    .fill(
+                        okActive
+                            ? Color.accentColor.opacity(0.24)
+                            : (isPrimaryVoiceOK
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.14 : 0.08)
+                                : dpadCenterFill(hovered: okHovered))
+                    )
+                    .frame(width: innerR * 2, height: innerR * 2)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                okActive
+                                    ? Color.accentColor
+                                    : (isPrimaryVoiceOK ? Color.accentColor.opacity(0.45) : buttonStrokeColor),
+                                lineWidth: (okActive ? 2.0 : (isPrimaryVoiceOK ? 1.35 : 1.0)) * scale
+                            )
+                    )
+                    .shadow(
+                        color: okActive ? Color.accentColor.opacity(0.35) : .clear,
+                        radius: 5 * scale
+                    )
+
+                if isPrimaryVoiceOK {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 13 * scale, weight: .semibold))
+                        .foregroundStyle(okActive ? Color.accentColor : Color.accentColor.opacity(0.82))
                 }
-                .onHover { hovering in
-                    if onTap != nil {
-                        hoveredID = hovering ? "07" : (hoveredID == "07" ? nil : hoveredID)
-                    }
+            }
+            .contentShape(Circle())
+            .onTapGesture {
+                onTap?("07")
+            }
+            .onHover { hovering in
+                if onTap != nil {
+                    hoveredID = hovering ? "07" : (hoveredID == "07" ? nil : hoveredID)
                 }
-                .help("确认")
-                .accessibilityLabel("确认")
-                .accessibilityAddTraits(.isButton)
+            }
+            .help(L10n.t("确认", "Select"))
+            .accessibilityLabel(L10n.t("确认", "Select"))
+            .accessibilityAddTraits(.isButton)
         }
         .frame(width: diameter, height: diameter)
         .position(x: cx, y: cy)
@@ -442,8 +460,8 @@ struct RemoteIllustration: View {
         diameter: CGFloat,
         scale: CGFloat
     ) -> some View {
-        let active = isActive("voice")
-        let hovered = isHovered("voice")
+        let active = isActive("09")
+        let hovered = isHovered("09")
 
         ZStack {
             Circle()
@@ -500,15 +518,15 @@ struct RemoteIllustration: View {
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
         .onTapGesture {
-            onTap?("voice")
+            onTap?("09")
         }
         .onHover { hovering in
             if onTap != nil {
-                hoveredID = hovering ? "voice" : (hoveredID == "voice" ? nil : hoveredID)
+                hoveredID = hovering ? "09" : (hoveredID == "09" ? nil : hoveredID)
             }
         }
-        .help("语音键")
-        .accessibilityLabel("语音键")
+        .help(L10n.t("语音键", "Voice"))
+        .accessibilityLabel(L10n.t("语音键", "Voice"))
         .accessibilityAddTraits(.isButton)
         .position(x: centerX, y: centerY)
     }
@@ -541,7 +559,7 @@ struct RemoteIllustration: View {
             // Left: Power button (01)
             roundSurfaceButton(
                 id: "01",
-                accessibilityTitle: "电源",
+                accessibilityTitle: L10n.t("电源", "Power"),
                 centerX: powerX,
                 centerY: cy,
                 diameter: btnDiameter,
@@ -555,7 +573,7 @@ struct RemoteIllustration: View {
             // Right: Input button (11)
             roundSurfaceButton(
                 id: "11",
-                accessibilityTitle: "信源",
+                accessibilityTitle: L10n.t("信源", "Input"),
                 centerX: inputX,
                 centerY: cy,
                 diameter: btnDiameter,
@@ -618,12 +636,19 @@ struct RemoteIllustration: View {
 
     // MARK: - Helpers & Palette
 
+    private static func normalizedButtonID(_ id: String) -> String {
+        let upper = id.uppercased()
+        return upper == "VOICE" ? "09" : upper
+    }
+
     private func isActive(_ id: String) -> Bool {
-        highlighted?.uppercased() == id.uppercased()
+        guard let highlighted else { return false }
+        return Self.normalizedButtonID(highlighted) == Self.normalizedButtonID(id)
     }
 
     private func isHovered(_ id: String) -> Bool {
-        hoveredID?.uppercased() == id.uppercased()
+        guard let hoveredID else { return false }
+        return Self.normalizedButtonID(hoveredID) == Self.normalizedButtonID(id)
     }
 
     private var bodyGradient: LinearGradient {

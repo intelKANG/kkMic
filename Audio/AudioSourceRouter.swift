@@ -233,6 +233,12 @@ public final class AudioSourceRouter: ObservableObject {
         return remoteBridge.receive(pcm16LE, session: active.backendID)
     }
 
+    /// Temporarily holds draining queued remote PCM while a dictation app opens the virtual mic.
+    public func holdRemotePlayback(for duration: TimeInterval) {
+        guard activeSession?.source == .remote else { return }
+        remoteBridge.holdPlayback(for: duration)
+    }
+
     /// Ends the active session, stops and releases the active input/output devices, and clears buffers.
     /// If `session` is provided, only closes if it matches the active session ID.
     @discardableResult

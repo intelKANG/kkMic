@@ -17,6 +17,13 @@ struct GeneralView: View {
         )
     }
 
+    private var languageBinding: Binding<AppLanguage> {
+        Binding(
+            get: { model.appLanguage },
+            set: { model.setAppLanguage($0) }
+        )
+    }
+
     private var menuBarIconBinding: Binding<Bool> {
         Binding(
             get: { model.showMenuBarIcon },
@@ -58,8 +65,10 @@ struct GeneralView: View {
     ]
 
     var body: some View {
-        PageScaffold {
-            VStack(alignment: .leading, spacing: 12) {
+        PageScaffold(
+            padding: EdgeInsets(top: 14, leading: DS.s24, bottom: 14, trailing: DS.s24)
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
                 regularCard
                 updateCard
                 permissionsCard
@@ -69,13 +78,13 @@ struct GeneralView: View {
     }
 
     private var regularCard: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 9) {
-                SectionHeader("常规", systemImage: "slider.horizontal.3")
+        Card(padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                SectionHeader(L10n.t("常规", "General"), systemImage: "slider.horizontal.3")
 
                 CardDivider()
 
-                LabeledRow("外观", systemImage: model.appearanceMode.systemImage) {
+                LabeledRow(L10n.t("外观", "Appearance"), systemImage: model.appearanceMode.systemImage) {
                     Picker("", selection: appearanceBinding) {
                         ForEach(AppAppearanceMode.allCases) { mode in
                             Text(mode.title).tag(mode)
@@ -83,30 +92,46 @@ struct GeneralView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 210)
+                    .frame(width: 224, alignment: .trailing)
+                    .accessibilityLabel(L10n.t("外观", "Appearance"))
                 }
 
                 CardDivider()
 
-                LabeledRow("开机启动", systemImage: "sunrise") {
+                LabeledRow(L10n.t("语言", "Language"), systemImage: "globe") {
+                    Picker("", selection: languageBinding) {
+                        ForEach(AppLanguage.allCases) { language in
+                            Text(language.menuTitle).tag(language)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 224, alignment: .trailing)
+                    .accessibilityLabel(L10n.t("语言", "Language"))
+                }
+
+                CardDivider()
+
+                LabeledRow(L10n.t("开机启动", "Launch at Login"), systemImage: "sunrise") {
                     Toggle("", isOn: launchBinding)
                         .labelsHidden()
                         .toggleStyle(.kkSwitch)
-                        .accessibilityLabel("开机启动")
+                        .accessibilityLabel(L10n.t("开机启动", "Launch at Login"))
                 }
 
                 if model.loginItemRequiresApproval {
                     HStack(spacing: DS.s12) {
                         Image(systemName: "exclamationmark.circle.fill")
                             .foregroundStyle(.orange)
-                        Text("需在系统设置「登录项」中允许")
+                        Text(L10n.t("需在系统设置「登录项」中允许", "Allow kkMic in System Settings → Login Items"))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("打开设置") {
+                        Button(L10n.t("打开设置", "Open Settings")) {
                             model.openPermissionSettings(for: "login-items")
                         }
                         .controlSize(.small)
+                        .fixedSize()
                     }
                     .padding(10)
                     .background(
@@ -118,21 +143,21 @@ struct GeneralView: View {
                 CardDivider()
 
                 LabeledRow(
-                    "菜单栏图标",
-                    subtitle: "关闭窗口时隐藏至菜单栏",
+                    L10n.t("菜单栏图标", "Menu Bar Icon"),
+                    subtitle: L10n.t("关闭窗口时隐藏至菜单栏", "Keep kkMic in the menu bar when closed"),
                     systemImage: "menubar.rectangle"
                 ) {
                     Toggle("", isOn: menuBarIconBinding)
                         .labelsHidden()
                         .toggleStyle(.kkSwitch)
-                        .accessibilityLabel("菜单栏图标")
+                        .accessibilityLabel(L10n.t("菜单栏图标", "Menu Bar Icon"))
                 }
 
                 CardDivider()
 
                 LabeledRow(
-                    "收音提示音",
-                    subtitle: "开始、结束或取消收音时播放提示音",
+                    L10n.t("收音提示音", "Recording Sounds"),
+                    subtitle: L10n.t("开始、结束或取消收音时播放提示音", "Play chimes when recording starts, stops, or cancels"),
                     systemImage: "speaker.wave.2"
                 ) {
                     HStack(spacing: DS.s8) {
@@ -143,7 +168,7 @@ struct GeneralView: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(width: 92)
+                            .frame(width: 118, alignment: .trailing)
 
                             Button {
                                 model.previewRecordingSound()
@@ -151,14 +176,14 @@ struct GeneralView: View {
                                 Image(systemName: "play.circle")
                             }
                             .buttonStyle(.borderless)
-                            .help("试听当前提示音")
-                            .accessibilityLabel("试听提示音")
+                            .help(L10n.t("试听当前提示音", "Preview current sound"))
+                            .accessibilityLabel(L10n.t("试听提示音", "Preview Sound"))
                         }
 
                         Toggle("", isOn: recordingSoundsBinding)
                             .labelsHidden()
                             .toggleStyle(.kkSwitch)
-                            .accessibilityLabel("收音提示音")
+                            .accessibilityLabel(L10n.t("收音提示音", "Recording Sounds"))
                     }
                 }
             }
@@ -166,9 +191,9 @@ struct GeneralView: View {
     }
 
     private var updateCard: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 9) {
-                SectionHeader("软件更新", systemImage: "arrow.triangle.2.circlepath.circle") {
+        Card(padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                SectionHeader(L10n.t("软件更新", "Software Updates"), systemImage: "arrow.triangle.2.circlepath.circle") {
                     HStack(spacing: DS.s8) {
                         Text(model.updater.statusSummaryText)
                             .font(.footnote)
@@ -179,16 +204,18 @@ struct GeneralView: View {
                             ProgressView()
                                 .controlSize(.small)
                         } else if let info = model.updater.availableRelease {
-                            Button("一键更新 v\(info.version)") {
+                            Button(L10n.f("一键更新 v%@", "Update to v%@", info.version)) {
                                 model.updater.installUpdate(info)
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .fixedSize()
                         } else {
-                            Button("检查更新") {
+                            Button(L10n.t("检查更新", "Check for Updates")) {
                                 model.updater.checkForUpdates(userInitiated: true, showUpToDateAlert: true)
                             }
                             .controlSize(.small)
+                            .fixedSize()
                         }
                     }
                 }
@@ -196,18 +223,18 @@ struct GeneralView: View {
                 CardDivider()
 
                 HStack(spacing: DS.s24) {
-                    LabeledRow("自动检查更新", systemImage: "clock.arrow.2.circlepath") {
+                    LabeledRow(L10n.t("自动检查更新", "Check Automatically"), systemImage: "clock.arrow.2.circlepath") {
                         Toggle("", isOn: autoCheckUpdatesBinding)
                             .labelsHidden()
                             .toggleStyle(.kkSwitch)
-                            .accessibilityLabel("自动检查更新")
+                            .accessibilityLabel(L10n.t("自动检查更新", "Check Automatically"))
                     }
 
-                    LabeledRow("自动安装更新", systemImage: "arrow.down.circle") {
+                    LabeledRow(L10n.t("自动安装更新", "Install Automatically"), systemImage: "arrow.down.circle") {
                         Toggle("", isOn: autoInstallUpdatesBinding)
                             .labelsHidden()
                             .toggleStyle(.kkSwitch)
-                            .accessibilityLabel("自动安装更新")
+                            .accessibilityLabel(L10n.t("自动安装更新", "Install Automatically"))
                     }
                 }
             }
@@ -215,32 +242,32 @@ struct GeneralView: View {
     }
 
     private var permissionsCard: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeader("系统权限", systemImage: "hand.raised.circle")
+        Card(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(L10n.t("系统权限", "System Permissions"), systemImage: "hand.raised.circle")
 
-                LazyVGrid(columns: permissionColumns, spacing: 10) {
+                LazyVGrid(columns: permissionColumns, spacing: 8) {
                     permissionTile(
                         title: AppModel.accessibilityPermissionName,
-                        purpose: "发送快捷键与键盘触发",
+                        purpose: L10n.t("发送快捷键与键盘触发", "Shortcuts & keyboard triggers"),
                         systemImage: "figure.wave.circle",
                         permissionKey: "accessibility"
                     )
                     permissionTile(
-                        title: "输入监控",
-                        purpose: "响应遥控器按键",
+                        title: L10n.t("输入监控", "Input Monitoring"),
+                        purpose: L10n.t("响应遥控器按键", "Listen to remote button presses"),
                         systemImage: "keyboard.badge.eye",
                         permissionKey: "input-monitoring"
                     )
                     permissionTile(
-                        title: "蓝牙",
-                        purpose: "连接遥控器语音",
+                        title: L10n.t("蓝牙", "Bluetooth"),
+                        purpose: L10n.t("连接遥控器语音", "Connect remote voice audio"),
                         systemImage: "dot.radiowaves.left.and.right",
                         permissionKey: "bluetooth"
                     )
                     permissionTile(
-                        title: "麦克风",
-                        purpose: "离线时使用备用麦克风",
+                        title: L10n.t("麦克风", "Microphone"),
+                        purpose: L10n.t("离线时使用备用麦克风", "Backup mic when remote is offline"),
                         systemImage: "mic.circle",
                         permissionKey: "microphone"
                     )
@@ -268,22 +295,24 @@ struct GeneralView: View {
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text(purpose)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.9)
             }
 
             Spacer(minLength: 6)
 
-            Button("打开") {
+            Button(L10n.t("打开", "Open")) {
                 model.openPermissionSettings(for: permissionKey)
             }
             .controlSize(.small)
             .fixedSize()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
@@ -296,14 +325,14 @@ struct GeneralView: View {
     }
 
     private var driverCard: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 9) {
-                SectionHeader("驱动与卸载", systemImage: "wrench.and.screwdriver")
+        Card(padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                SectionHeader(L10n.t("驱动与卸载", "Driver & Uninstall"), systemImage: "wrench.and.screwdriver")
 
                 CardDivider()
 
                 LabeledRow(
-                    "虚拟麦克风驱动",
+                    L10n.t("虚拟麦克风驱动", "Virtual Microphone Driver"),
                     subtitle: driverRowSubtitle,
                     systemImage: "waveform.badge.mic"
                 ) {
@@ -311,25 +340,27 @@ struct GeneralView: View {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(model.driverInstallMessage ?? "处理中…")
+                            Text(model.driverInstallMessage ?? L10n.t("处理中…", "Working…"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     } else {
                         HStack(spacing: DS.s8) {
-                            Button(model.isVirtualMicAvailable ? "重新安装驱动" : "安装驱动") {
+                            Button(model.isVirtualMicAvailable ? L10n.t("重新安装驱动", "Reinstall Driver") : L10n.t("安装驱动", "Install Driver")) {
                                 model.installDriver(reinstall: model.isVirtualMicAvailable)
                             }
                             .controlSize(.small)
+                            .fixedSize()
                             .disabled(model.isControlsLocked)
 
                             Button(role: .destructive) {
                                 model.promptUninstallDialog()
                             } label: {
-                                Text("卸载…")
+                                Text(L10n.t("卸载…", "Uninstall…"))
                                     .foregroundStyle(.red)
                             }
                             .controlSize(.small)
+                            .fixedSize()
                             .disabled(model.isControlsLocked)
                         }
                     }
@@ -345,6 +376,8 @@ struct GeneralView: View {
         if let msg = model.driverInstallMessage {
             return msg
         }
-        return model.isVirtualMicAvailable ? "kkMic 驱动已安装" : "尚未安装 kkMic 驱动"
+        return model.isVirtualMicAvailable
+            ? L10n.t("kkMic 驱动已安装", "kkMic driver is installed")
+            : L10n.t("尚未安装 kkMic 驱动", "kkMic driver is not installed")
     }
 }

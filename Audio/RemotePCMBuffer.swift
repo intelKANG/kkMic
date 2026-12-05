@@ -14,6 +14,7 @@ public final class RemotePCMBuffer {
     private var previous: Float?
     private var activeSession: UUID?
     private var droppedFrameCount = 0
+    private var holdRenderUntilUptime: TimeInterval = 0
     public var droppedFrames: Int {
         lock.lock(); defer { lock.unlock() }
         return droppedFrameCount
@@ -62,12 +63,26 @@ public final class RemotePCMBuffer {
         return true
     }
 
+    /// Holds draining queued PCM until the given monotonic uptime while continuing to buffer incoming frames.
+    public func holdRender(until uptime: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        if uptime > holdRenderUntilUptime {
+            holdRenderUntilUptime = uptime
+        }
+    }
+
     /// Always returns the requested number of interleaved samples; underruns are silent.
     public func render(frameCount: Int, session: UUID) -> [Float] {
         precondition(frameCount >= 0)
         lock.lock(); defer { lock.unlock() }
         var output = Array(repeating: Float.zero, count: frameCount * Self.channels)
         guard activeSession == session else { return output }
+        if holdRenderUntilUptime > 0 {
+            if ProcessInfo.processInfo.systemUptime < holdRenderUntilUptime {
+                return output
+            }
+            holdRenderUntilUptime = 0
+        }
         let take = min(output.count, count)
         for index in 0..<take {
             output[index] = samples[readIndex]
@@ -98,5 +113,6 @@ public final class RemotePCMBuffer {
         readIndex = 0
         count = 0
         previous = nil
+        holdRenderUntilUptime = 0
     }
 }

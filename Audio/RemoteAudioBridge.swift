@@ -55,6 +55,15 @@ public final class RemoteAudioBridge {
         buffer.appendPCM16LE(pcm16LE, session: id)
     }
 
+    public func holdPlayback(for duration: TimeInterval) {
+        guard duration > 0 else { return }
+        lifecycleLock.lock()
+        let active = (session != nil)
+        lifecycleLock.unlock()
+        guard active else { return }
+        buffer.holdRender(until: ProcessInfo.processInfo.systemUptime + duration)
+    }
+
     /// An obsolete stop cannot close an active later session.
     @discardableResult public func stop(session id: UUID) -> Bool {
         lifecycleLock.lock(); defer { lifecycleLock.unlock() }

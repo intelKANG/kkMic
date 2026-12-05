@@ -10,12 +10,14 @@ public enum DriverInstallerError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .bundledDriverNotFound:
-            return "未找到内置的 kkMic 驱动，请重新下载完整应用。"
+            return L10n.t("未找到内置的 kkMic 驱动，请重新下载完整应用。", "Built-in kkMic driver not found. Please re-download the full app.")
         case .userCancelled:
-            return "已取消管理员授权。"
+            return L10n.t("已取消管理员授权。", "Administrator authorization cancelled.")
         case .executionFailed(let message):
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "驱动操作失败。" : "驱动操作失败：\(trimmed)"
+            return trimmed.isEmpty
+                ? L10n.t("驱动操作失败。", "Driver operation failed.")
+                : L10n.f("驱动操作失败：%@", "Driver operation failed: %@", trimmed)
         }
     }
 }
@@ -373,7 +375,7 @@ public struct DriverInstaller: Sendable {
                     let errorNumber = errorDict[NSAppleScript.errorNumber] as? Int
                     let errorMessage = (errorDict[NSAppleScript.errorMessage] as? String)
                         ?? (errorDict[NSAppleScript.errorBriefMessage] as? String)
-                        ?? "未知错误"
+                        ?? L10n.t("未知错误", "Unknown error")
                     if errorNumber == -128 || errorMessage.localizedCaseInsensitiveContains("cancel") || errorMessage.contains("取消") {
                         throw DriverInstallerError.userCancelled
                     }

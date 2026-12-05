@@ -36,7 +36,10 @@ struct AboutView: View {
                             )
                     }
 
-                    Text("Google TV / Chromecast 语音遥控器 macOS 配套软件")
+                    Text(L10n.t(
+                        "Google TV / Chromecast 语音遥控器 macOS 配套软件",
+                        "Possibly the best macOS companion app for your Google TV / Chromecast Voice Remote"
+                    ))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -54,14 +57,16 @@ struct AboutView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if let info = model.updater.availableRelease {
-                        Button("一键更新 v\(info.version)") {
+                        Button(L10n.f("一键更新 v%@", "Update to v%@", info.version)) {
                             model.updater.installUpdate(info)
                         }
                         .buttonStyle(.borderedProminent)
+                        .fixedSize()
                     } else {
-                        Button("检查更新") {
+                        Button(L10n.t("检查更新", "Check for Updates")) {
                             model.updater.checkForUpdates(userInitiated: true, showUpToDateAlert: true)
                         }
+                        .fixedSize()
                     }
 
                     if !model.updater.isBusy, case .idle = model.updater.state {
@@ -70,6 +75,7 @@ struct AboutView: View {
                         Text(model.updater.statusSummaryText)
                             .font(.caption2)
                             .foregroundStyle(model.updater.hasUpdateAvailable ? Color.accentColor : .secondary)
+                            .multilineTextAlignment(.trailing)
                     }
                 }
             }
@@ -79,36 +85,38 @@ struct AboutView: View {
     private var projectSupportCard: some View {
         Card(padding: DS.s16) {
             VStack(alignment: .leading, spacing: DS.s12) {
-                SectionHeader("项目与反馈", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                SectionHeader(L10n.t("项目与反馈", "Project & Feedback"), systemImage: "bubble.left.and.exclamationmark.bubble.right")
 
                 CardDivider()
 
                 LabeledRow(
-                    "开源仓库",
-                    subtitle: "源码、版本说明与使用指南",
+                    L10n.t("开源仓库", "Open Source Repository"),
+                    subtitle: L10n.t("源码、版本说明与使用指南", "Source code, release notes, and documentation"),
                     systemImage: "chevron.left.forwardslash.chevron.right"
                 ) {
                     Button {
                         model.openExternalURL("https://github.com/intelKANG/kkMic")
                     } label: {
-                        Label("GitHub 主页", systemImage: "arrow.up.right.square")
+                        Label(L10n.t("GitHub 主页", "View on GitHub"), systemImage: "arrow.up.right.square")
                     }
-                    .help("打开 kkMic GitHub 主页")
+                    .fixedSize()
+                    .help(L10n.t("打开 kkMic GitHub 主页", "Open the kkMic GitHub repository"))
                 }
 
                 CardDivider()
 
                 LabeledRow(
-                    "问题与建议",
-                    subtitle: "遇到 Bug 或有功能建议，欢迎提交 Issue",
+                    L10n.t("问题与建议", "Issues & Feedback"),
+                    subtitle: L10n.t("遇到 Bug 或有功能建议，欢迎提交 Issue", "Report a bug or suggest a feature on GitHub"),
                     systemImage: "exclamationmark.bubble"
                 ) {
                     Button {
                         model.openExternalURL("https://github.com/intelKANG/kkMic/issues")
                     } label: {
-                        Label("提交 Issue", systemImage: "arrow.up.right.square")
+                        Label(L10n.t("提交 Issue", "Open Issue"), systemImage: "arrow.up.right.square")
                     }
-                    .help("在 GitHub Issues 提交问题或建议")
+                    .fixedSize()
+                    .help(L10n.t("在 GitHub Issues 提交问题或建议", "Report an issue or suggest a feature on GitHub"))
                 }
             }
         }
@@ -117,13 +125,13 @@ struct AboutView: View {
     private var acknowledgementsCard: some View {
         Card(padding: DS.s16) {
             VStack(alignment: .leading, spacing: DS.s12) {
-                SectionHeader("开源鸣谢", systemImage: "heart.text.square")
+                SectionHeader(L10n.t("开源鸣谢", "Acknowledgements"), systemImage: "heart.text.square")
 
                 CardDivider()
 
                 LabeledRow(
                     "BlackHole (GPL-3.0)",
-                    subtitle: "虚拟音频驱动",
+                    subtitle: L10n.t("虚拟音频驱动", "Virtual audio driver"),
                     systemImage: "waveform.circle"
                 ) {
                     Button {
@@ -131,14 +139,15 @@ struct AboutView: View {
                     } label: {
                         Label("GitHub", systemImage: "arrow.up.right.square")
                     }
-                    .help("打开 GitHub")
+                    .fixedSize()
+                    .help(L10n.t("打开 GitHub", "Open on GitHub"))
                 }
 
                 CardDivider()
 
                 LabeledRow(
                     "vRemoter",
-                    subtitle: "遥控器协议参考",
+                    subtitle: L10n.t("遥控器协议参考", "Remote protocol reference"),
                     systemImage: "appletvremote.gen4"
                 ) {
                     Button {
@@ -146,7 +155,8 @@ struct AboutView: View {
                     } label: {
                         Label("GitHub", systemImage: "arrow.up.right.square")
                     }
-                    .help("打开 GitHub")
+                    .fixedSize()
+                    .help(L10n.t("打开 GitHub", "Open on GitHub"))
                 }
             }
         }
@@ -206,6 +216,6 @@ struct AppLogoImage: View {
             }
         }
         .frame(width: size, height: size)
-        .accessibilityLabel("kkMic 图标")
+        .accessibilityLabel(L10n.t("kkMic 图标", "kkMic Icon"))
     }
 }

@@ -16,6 +16,7 @@ struct MainView: View {
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .id(model.appLanguage)
         .frame(minWidth: 980, idealWidth: 1000, maxWidth: .infinity, minHeight: 660, idealHeight: 680, maxHeight: .infinity)
         .background(DS.windowBackground)
         .preferredColorScheme(model.appearanceMode.colorScheme)
@@ -86,6 +87,7 @@ struct MainView: View {
                 Text(tab.title)
                     .font(.body.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                    .lineLimit(1)
 
                 Spacer()
 
@@ -162,8 +164,8 @@ struct MainView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("外观：\(model.appearanceMode.title)")
-                .accessibilityLabel("切换外观")
+                .help(L10n.f("外观：%@", "Appearance: %@", model.appearanceMode.title))
+                .accessibilityLabel(L10n.t("切换外观", "Toggle Appearance"))
             }
         }
     }

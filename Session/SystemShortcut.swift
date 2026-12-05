@@ -3,7 +3,7 @@ import CoreGraphics
 import ApplicationServices
 
 /// Explicit sides matter: Vokie and WeType distinguish left/right modifiers via keyCode + IOKit device-side flag bits.
-public struct SystemShortcut {
+public struct SystemShortcut: Equatable {
     private static let genericModifierMask: UInt64 =
         CGEventFlags.maskCommand.rawValue |
         CGEventFlags.maskAlternate.rawValue |
@@ -63,7 +63,7 @@ public struct SystemShortcut {
 public enum SystemShortcutSender {
     public static let syntheticMarker: Int64 = 0x4B4B4D4943 // KKMIC
     public enum SendError: Error { case permissionDenied, eventCreationFailed, invalidDuration }
-    public static func send(_ shortcut: SystemShortcut, holdDuration: TimeInterval = 0.06) throws {
+    public static func send(_ shortcut: SystemShortcut, holdDuration: TimeInterval = 0.025) throws {
         guard holdDuration >= 0 && holdDuration <= 1 else { throw SendError.invalidDuration }
         guard CGPreflightPostEventAccess() else { throw SendError.permissionDenied }
         let planned = shortcut.events
@@ -88,5 +88,112 @@ public enum SystemShortcutSender {
     }
     public static func isOwnEvent(_ event: CGEvent) -> Bool {
         event.getIntegerValueField(.eventSourceUserData) == syntheticMarker
+    }
+}
+
+/// Holds a system shortcut down until explicitly released or deallocated.
+/// Thread-safe via `NSLock`; `deinit` always releases any held keys so a
+/// modifier cannot remain stuck down.
+public final class HeldSystemShortcut {
+    public typealias EventPoster = (CGKeyCode, Bool, CGEventFlags) throws -> Void
+
+    private struct HeldEntry {
+        let keyCode: CGKeyCode
+        let modifierFlag: CGEventFlags?
+    }
+
+    private let lock = NSLock()
+    private let poster: EventPoster
+    private var heldStack: [HeldEntry] = []
+    private var activeShortcut: SystemShortcut?
+
+    public static func defaultPoster(keyCode: CGKeyCode, isDown: Bool, flags: CGEventFlags) throws {
+        guard CGPreflightPostEventAccess() else {
+            throw SystemShortcutSender.SendError.permissionDenied
+        }
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: isDown) else {
+            throw SystemShortcutSender.SendError.eventCreationFailed
+        }
+        event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: SystemShortcutSender.syntheticMarker)
+        event.post(tap: .cghidEventTap)
+    }
+
+    public init(poster: @escaping EventPoster = HeldSystemShortcut.defaultPoster) {
+        self.poster = poster
+    }
+
+    deinit {
+        release()
+    }
+
+    public var isHeld: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !heldStack.isEmpty
+    }
+
+    public func press(_ shortcut: SystemShortcut) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if activeShortcut == shortcut && !heldStack.isEmpty {
+            return
+        }
+        if !heldStack.isEmpty || activeShortcut != nil {
+            releaseLocked()
+        }
+
+        var flags: CGEventFlags = []
+        do {
+            for modifier in shortcut.modifiers {
+                flags.insert(modifier.flag)
+                try poster(modifier.keyCode, true, flags)
+                heldStack.append(HeldEntry(keyCode: modifier.keyCode, modifierFlag: modifier.flag))
+            }
+            if let key = shortcut.key {
+                try poster(key, true, flags)
+                heldStack.append(HeldEntry(keyCode: key, modifierFlag: nil))
+            }
+            activeShortcut = shortcut
+        } catch {
+            releaseLocked()
+            throw error
+        }
+    }
+
+    public func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        releaseLocked()
+    }
+
+    private func releaseLocked() {
+        guard !heldStack.isEmpty else {
+            activeShortcut = nil
+            return
+        }
+        var currentModifierFlags: CGEventFlags = []
+        for entry in heldStack {
+            if let flag = entry.modifierFlag {
+                currentModifierFlags.insert(flag)
+            }
+        }
+        while let entry = heldStack.popLast() {
+            if let flag = entry.modifierFlag {
+                currentModifierFlags.remove(flag)
+            }
+            postReleaseWithSingleRetry(keyCode: entry.keyCode, flags: currentModifierFlags)
+        }
+        activeShortcut = nil
+    }
+
+    private func postReleaseWithSingleRetry(keyCode: CGKeyCode, flags: CGEventFlags) {
+        do {
+            try poster(keyCode, false, flags)
+        } catch {
+            try? poster(keyCode, false, flags)
+        }
     }
 }

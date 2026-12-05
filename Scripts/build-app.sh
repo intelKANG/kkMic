@@ -49,6 +49,7 @@ cp "$root/.build/release/kkMic" "$contents/MacOS/kkMic"
 cp "$root/Native/Info.plist" "$contents/Info.plist"
 cp "$root/Native/Assets/kkMic.icns" "$contents/Resources/kkMic.icns"
 cp "$root/Native/Assets/kkMic-logo.png" "$contents/Resources/kkMic-logo.png"
+cp "$root/Native/Assets/kkMic-Bluetooth-Logging.mobileconfig" "$contents/Resources/kkMic-Bluetooth-Logging.mobileconfig"
 if [[ -f "$root/Driver/LICENSES/BlackHole-GPL-3.0.txt" ]]; then
   cp "$root/Driver/LICENSES/BlackHole-GPL-3.0.txt" "$contents/Resources/BlackHole-GPL-3.0.txt"
 fi

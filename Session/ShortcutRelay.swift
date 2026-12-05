@@ -4,17 +4,23 @@ import Foundation
 /// queue as VoiceSession. `physicalDelivered` is true ONLY when the exact
 /// original keyboard event was allowed through to the target input app.
 public struct ShortcutRelay {
+    public enum DeliveryMode: String, Equatable, Codable, Sendable { case toggle, hold }
     public enum Origin { case remote, keyboardConsumed, keyboardDelivered }
     public enum Action: Equatable {
         case capture(VoiceSession.Effect)
         case sendToggle(UUID)
+        case holdDown(UUID)
+        case holdUp(UUID)
         /// A physical shortcut reached the input app while a start was still
         /// pending, or capture failed. Input-app state must be checked manually.
         case synchronizationUncertain(UUID)
     }
     private enum TargetState { case waiting, assumedActive }
     private var sessions: [UUID: TargetState] = [:]
-    public init() {}
+    public var deliveryMode: DeliveryMode
+    public init(deliveryMode: DeliveryMode = .toggle) {
+        self.deliveryMode = deliveryMode
+    }
 
     /// Supply only effects from a user press/release or explicit cancel.
     /// Do not pass effects generated for a stale didStart to this method.
@@ -32,7 +38,7 @@ public struct ShortcutRelay {
                 if origin == .keyboardDelivered {
                     if case .waiting = state { result.append(.synchronizationUncertain(id)) }
                 } else if case .assumedActive = state {
-                    result.append(.sendToggle(id))
+                    result.append(deliveryMode == .hold ? .holdUp(id) : .sendToggle(id))
                 }
             }
         }
@@ -45,20 +51,34 @@ public struct ShortcutRelay {
     public mutating func audioReady(_ id: UUID) -> [Action] {
         guard case .waiting? = sessions[id] else { return [] }
         sessions[id] = .assumedActive
-        return [.sendToggle(id)]
+        return [deliveryMode == .hold ? .holdDown(id) : .sendToggle(id)]
     }
 
     /// An injected shortcut has no delivery acknowledgement. On a failed send,
     /// capture failure, device loss or target-app termination, never guess or
     /// send a second toggle: surface the uncertain state for user recovery.
     public mutating func failed(_ id: UUID) -> [Action] {
-        sessions.removeValue(forKey: id)
+        let state = sessions.removeValue(forKey: id)
+        if deliveryMode == .hold, case .assumedActive? = state {
+            return [.holdUp(id), .synchronizationUncertain(id)]
+        }
         return [.synchronizationUncertain(id)]
+    }
+
+    /// The target has already been cancelled; in hold mode release any held
+    /// shortcut without emitting a toggle.
+    @discardableResult
+    public mutating func cancelAndRelease(_ id: UUID) -> [Action] {
+        let state = sessions.removeValue(forKey: id)
+        if deliveryMode == .hold, case .assumedActive? = state {
+            return [.holdUp(id)]
+        }
+        return []
     }
 
     /// The target has already been cancelled; close capture without another toggle.
     public mutating func cancelled(_ id: UUID) {
-        sessions.removeValue(forKey: id)
+        _ = cancelAndRelease(id)
     }
 }
 

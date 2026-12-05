@@ -25,17 +25,7 @@ final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             NSApplication.shared.applicationIconImage = appIcon
         }
 
-        let root = NSMenuItem()
-        let menu = NSMenu()
-        menu.addItem(
-            withTitle: "退出 kkMic",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        root.submenu = menu
-        let appMenu = NSMenu()
-        appMenu.addItem(root)
-        NSApplication.shared.mainMenu = appMenu
+        rebuildMainMenu()
 
         let hostingController = NSHostingController(rootView: MainView(model: model))
         window = NSWindow(
@@ -66,6 +56,9 @@ final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         model.onMenuBarIconPreferenceChanged = { [weak self] enabled in
             self?.updateMenuBarItem(enabled: enabled)
+        }
+        model.onLanguageChanged = { [weak self] in
+            self?.rebuildMainMenu()
         }
 
         updateMenuBarItem(enabled: model.showMenuBarIcon)
@@ -178,6 +171,20 @@ final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         statusItem = item
     }
 
+    private func rebuildMainMenu() {
+        let root = NSMenuItem()
+        let menu = NSMenu()
+        menu.addItem(
+            withTitle: L10n.t("退出 kkMic", "Quit kkMic"),
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        root.submenu = menu
+        let appMenu = NSMenu()
+        appMenu.addItem(root)
+        NSApplication.shared.mainMenu = appMenu
+    }
+
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         guard NSApp.currentEvent?.type == .rightMouseUp else {
             showMainWindow()
@@ -186,22 +193,22 @@ final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let menu = NSMenu()
         if let level = model.remoteBatteryLevel {
             let batteryTitle = model.isRemoteBatteryLow
-                ? "遥控器电量：\(level)%（电量偏低）"
-                : "遥控器电量：\(level)%"
+                ? L10n.f("遥控器电量：%d%%（电量偏低）", "Remote Battery: %d%% (Low)", level)
+                : L10n.f("遥控器电量：%d%%", "Remote Battery: %d%%", level)
             let batteryItem = NSMenuItem(title: batteryTitle, action: nil, keyEquivalent: "")
             batteryItem.isEnabled = false
             menu.addItem(batteryItem)
             menu.addItem(.separator())
         }
-        let show = NSMenuItem(title: "打开 kkMic", action: #selector(showMainWindow), keyEquivalent: "")
+        let show = NSMenuItem(title: L10n.t("打开 kkMic", "Open kkMic"), action: #selector(showMainWindow), keyEquivalent: "")
         show.target = self
         menu.addItem(show)
-        let checkUpdate = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
+        let checkUpdate = NSMenuItem(title: L10n.t("检查更新…", "Check for Updates…"), action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
         checkUpdate.target = self
         menu.addItem(checkUpdate)
         menu.addItem(.separator())
         menu.addItem(
-            withTitle: "退出 kkMic",
+            withTitle: L10n.t("退出 kkMic", "Quit kkMic"),
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

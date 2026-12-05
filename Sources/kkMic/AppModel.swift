@@ -16,6 +16,7 @@ enum LegacyPreferencesMigrator {
         "remoteButtonMappings.v1",
         "keyboardWakeKey",
         "inputShortcutKey",
+        "inputShortcutTriggerMode",
         "remoteHybridGesture",
         "quickNoteProvider",
         "snapNoteNewShortcut",
@@ -23,11 +24,13 @@ enum LegacyPreferencesMigrator {
         "snapNoteMCPEndpoint",
         "snapNoteMCPPort",
         "appAppearanceMode",
+        L10n.userDefaultsKey,
         "showMenuBarIcon",
         "playRecordingSounds",
         "recordingSoundTheme",
         "hasEverConnectedRemote",
         "hasSeenIMEOnboardingGuide",
+        "btleLogButtonRecoveryEnabled",
         KKInputDeviceCatalog.userDefaultsKey,
         AppUpdater.autoCheckKey,
         AppUpdater.autoInstallKey
@@ -76,9 +79,9 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .light: return "浅色"
-        case .dark: return "深色"
-        case .system: return "跟随系统"
+        case .light: return L10n.t("浅色", "Light")
+        case .dark: return L10n.t("深色", "Dark")
+        case .system: return L10n.t("跟随系统", "System")
         }
     }
 
@@ -107,6 +110,22 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum InputShortcutTriggerMode: String, CaseIterable, Equatable, Identifiable, Sendable {
+    case auto
+    case toggle
+    case hold
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return L10n.t("自动适配（推荐）", "Auto (Recommended)")
+        case .toggle: return L10n.t("单击开始 / 再按结束", "Tap to Start / Stop")
+        case .hold: return L10n.t("按住说话", "Hold to Talk")
+        }
+    }
+}
+
 enum QuickNoteProvider: String, CaseIterable, Identifiable {
     case appleNotes
     case snapNote
@@ -115,8 +134,8 @@ enum QuickNoteProvider: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .appleNotes: return "Apple 备忘录"
-        case .snapNote: return "闪念笔记"
+        case .appleNotes: return L10n.t("Apple 备忘录", "Apple Notes")
+        case .snapNote: return L10n.t("闪念笔记", "SnapNote")
         }
     }
 
@@ -139,11 +158,11 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .connection: return "连接"
-        case .mappings: return "按键"
-        case .snapNote: return "快速笔记"
-        case .general: return "通用"
-        case .about: return "关于"
+        case .connection: return L10n.t("连接", "Connection")
+        case .mappings: return L10n.t("按键", "Buttons")
+        case .snapNote: return L10n.t("快速笔记", "Quick Note")
+        case .general: return L10n.t("通用", "General")
+        case .about: return L10n.t("关于", "About")
         }
     }
 
@@ -190,52 +209,58 @@ enum ConnectionPhase: Equatable {
     var badgeTitle: String {
         switch self {
         case .disconnected:
-            return "未连接"
+            return L10n.t("未连接", "Disconnected")
         case .connecting:
-            return "等待连接"
+            return L10n.t("等待连接", "Connecting")
         case .standby:
-            return "备用麦克风就绪"
+            return L10n.t("备用麦克风就绪", "Backup Mic Ready")
         case .keysConnected:
-            return "正在连接语音"
+            return L10n.t("正在连接语音", "Connecting Voice")
         case .voiceReady:
-            return "已连接"
+            return L10n.t("已连接", "Connected")
         case .recording:
-            return "收音中"
+            return L10n.t("收音中", "Recording")
         case .permissionRequired:
-            return "需要权限"
+            return L10n.t("需要权限", "Permission Needed")
         case .error:
-            return "连接异常"
+            return L10n.t("连接异常", "Connection Error")
         }
     }
 
     var headlineTitle: String {
         switch self {
         case .disconnected:
-            return "未连接"
+            return L10n.t("未连接", "Disconnected")
         case .connecting:
-            return "等待遥控器连接…"
+            return L10n.t("等待遥控器连接…", "Waiting for Remote…")
         case .standby:
-            return "遥控器离线"
+            return L10n.t("遥控器离线", "Remote Offline")
         case .keysConnected:
-            return "正在连接语音通道…"
+            return L10n.t("正在连接语音通道…", "Connecting Voice Channel…")
         case .voiceReady:
-            return "已连接"
+            return L10n.t("已连接", "Connected")
         case .recording:
-            return "收音中"
+            return L10n.t("收音中", "Recording")
         case .permissionRequired:
-            return "需要权限"
+            return L10n.t("需要权限", "Permission Required")
         case .error:
-            return "连接异常"
+            return L10n.t("连接异常", "Connection Error")
         }
     }
+}
+
+enum ButtonEventSource: String, Equatable, Sendable {
+    case hid
+    case btleLog
+    case atvv
 }
 
 @MainActor
 final class AppModel: ObservableObject {
     @Published var selectedTab: SidebarTab = .connection
     @Published var connectionPhase: ConnectionPhase = .disconnected
-    @Published var statusText: String = "未连接"
-    @Published var keyboardStatusText: String = "未连接"
+    @Published var statusText: String = L10n.t("未连接", "Disconnected")
+    @Published var keyboardStatusText: String = L10n.t("未连接", "Disconnected")
     @Published var keyboardState: KeyboardListenerStatus.State = .stopped
 
     @Published var isSessionActive: Bool = false
@@ -250,6 +275,110 @@ final class AppModel: ObservableObject {
     @Published var requiredPermission: String? = nil
     @Published var lastPressedButtonID: String? = nil
     @Published var remoteBatteryLevel: Int? = nil
+
+    // Remote identity / batch metadata
+    @Published var remoteModelFamily: String? = nil
+    @Published var remoteVariant: String? = nil
+    @Published var remoteManufacturer: String? = nil
+    @Published var remoteModelNumber: String? = nil
+    @Published var remoteFirmwareRevision: String? = nil
+    @Published var remoteHardwareRevision: String? = nil
+    @Published var remoteHIDVersion: Int? = nil
+    @Published var remoteVendorID: Int? = nil
+    @Published var remoteProductID: Int? = nil
+    @Published var remoteProductName: String? = nil
+    @Published var remoteRequiresBtleLogRecovery: Bool = false
+    @Published var connectedPeripheralUUID: UUID? = nil
+    @Published var nativeSingleKeyHIDConfirmed: Bool = false
+
+    // Optional BTLEServer log button recovery (strictly opt-in, default OFF)
+    @Published var btleLogRecoveryEnabled: Bool = false
+    @Published var btleProfileStatus: BluetoothLoggingProfileStatus = .unknown
+    @Published var btleLogRecoveryState: BTLERecoveryState = .disabled
+    @Published var btlePrivateDataRedacted: Bool = false
+    @Published var isCheckingBtleProfile: Bool = false
+
+    var remoteBatchBadgeText: String? {
+        let trimmedFW = remoteFirmwareRevision?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fw = (trimmedFW?.isEmpty == false) ? trimmedFW : nil
+
+        if let variant = remoteVariant?.lowercased(), !variant.isEmpty {
+            switch variant {
+            case "g9n9n_jieli_011b":
+                return "G9N9N · 0x011B"
+            case "g9n9n_native_26_2":
+                return "G9N9N · FW \(fw ?? "26.2")"
+            case "g9n9n_short_26_7":
+                return "G9N9N · FW \(fw ?? "26.7")"
+            case "g9n9n_short_26_0":
+                return "G9N9N · FW \(fw ?? "26.0")"
+            case "g9n9n_0110":
+                if let fw { return "G9N9N · FW \(fw)" }
+                return "G9N9N · 0x0110"
+            case "g9n9n_generic":
+                if remoteHIDVersion == 0x011B { return "G9N9N · 0x011B" }
+                if let fw { return "G9N9N · FW \(fw)" }
+                if remoteHIDVersion == 0x0110 { return "G9N9N · 0x0110" }
+                return "G9N9N"
+            case "gy3le_streamer":
+                return "GY3LE · Streamer"
+            case "android_tv_generic":
+                break
+            default:
+                break
+            }
+        }
+
+        if let family = remoteModelFamily?.lowercased(), !family.isEmpty {
+            switch family {
+            case "g9n9n":
+                if remoteHIDVersion == 0x011B { return "G9N9N · 0x011B" }
+                if let fw { return "G9N9N · FW \(fw)" }
+                if remoteHIDVersion == 0x0110 { return "G9N9N · 0x0110" }
+                return "G9N9N"
+            case "gy3le":
+                return "GY3LE · Streamer"
+            case "google_tv_generic":
+                return "Google TV"
+            case "android_tv_g10":
+                return "Remote G10"
+            case "android_tv_g20s":
+                return "G20S PRO"
+            case "android_tv_ur02":
+                return "UR02"
+            case "android_tv_atvv":
+                return "Android TV · ATVV"
+            default:
+                break
+            }
+        }
+
+        if remoteHIDVersion == 0x011B {
+            return "G9N9N · 0x011B"
+        }
+        return nil
+    }
+
+    var resolvedBtleReportLayout: BTLERemoteReportLayout {
+        if let variant = remoteVariant?.lowercased() {
+            if variant == "g9n9n_jieli_011b" {
+                return .consumerReport2
+            }
+            if variant == "g9n9n_short_26_7"
+                || variant == "g9n9n_short_26_0"
+                || variant == "g9n9n_native_26_2"
+                || variant == "g9n9n_0110" {
+                return .indexedReport1
+            }
+        }
+        if remoteHIDVersion == 0x011B {
+            return .consumerReport2
+        }
+        if remoteHIDVersion == 0x0110 {
+            return .indexedReport1
+        }
+        return .auto
+    }
 
     var isRemoteBatteryLow: Bool {
         guard let level = remoteBatteryLevel else { return false }
@@ -281,13 +410,16 @@ final class AppModel: ObservableObject {
     @Published var wakeSelectionIndex: Int = KeyboardSettings.followInputSelectionIndex
     @Published var isWakeFollowingInput: Bool = true
     @Published var inputSelectionIndex: Int = 0
+    @Published var shortcutTriggerMode: InputShortcutTriggerMode = .auto
+    @Published private(set) var weTypeDiagnostic: WeTypeDiagnostic? = nil
     @Published var voiceModeIndex: Int = 0
-    @Published var customWakeTitle: String = "自定义…"
-    @Published var customInputTitle: String = "自定义…"
+    @Published var customWakeTitle: String = L10n.t("自定义…", "Custom…")
+    @Published var customInputTitle: String = L10n.t("自定义…", "Custom…")
 
     @Published var launchAtLogin: Bool = false
     @Published var loginItemRequiresApproval: Bool = false
     @Published var appearanceMode: AppAppearanceMode = .system
+    @Published var appLanguage: AppLanguage = L10n.currentPreference
     @Published var showMenuBarIcon: Bool = true
     @Published var playRecordingSounds: Bool = true
     @Published var recordingSoundTheme: RecordingSoundTheme = .crisp
@@ -295,7 +427,7 @@ final class AppModel: ObservableObject {
     @Published var mappings: ButtonMappings
     @Published var quickNoteProvider: QuickNoteProvider = .appleNotes
     @Published var snapNoteShortcut: String? = nil
-    @Published var snapNoteTagName: String = SnapNoteCoordinator.defaultTagName
+    @Published var snapNoteTagName: String = AppModel.defaultQuickNoteTagName
     @Published var snapNoteMCPEndpoint: String = AppModel.defaultSnapNoteEndpoint
     @Published var snapNoteMCPPort: String = String(AppModel.defaultSnapNotePort)
     @Published var hasSnapNoteToken: Bool = false
@@ -316,6 +448,7 @@ final class AppModel: ObservableObject {
 
     var onAppearanceChanged: ((NSAppearance?) -> Void)?
     var onMenuBarIconPreferenceChanged: ((Bool) -> Void)?
+    var onLanguageChanged: (() -> Void)?
 
     static var currentWindowAppearance: NSAppearance? {
         let mode = UserDefaults.standard.string(forKey: "appAppearanceMode")
@@ -332,6 +465,9 @@ final class AppModel: ObservableObject {
     static let defaultSnapNoteEndpoint = "http://127.0.0.1:31090/snapnote/data-source/mcp"
     static let defaultSnapNotePort = 31090
     static let snapNoteWebsiteURL = "https://www.xingtext.com/zh/snapnote/"
+    static var defaultQuickNoteTagName: String {
+        L10n.t(SnapNoteCoordinator.defaultTagName, "QuickNote")
+    }
 
     let quickNoteProviderKey = "quickNoteProvider"
     let snapShortcutKey = "snapNoteNewShortcut"
@@ -344,7 +480,58 @@ final class AppModel: ObservableObject {
     private var suppressNextStopSound = false
     let hasEverConnectedRemoteKey = "hasEverConnectedRemote"
     let hasSeenIMEOnboardingGuideKey = "hasSeenIMEOnboardingGuide"
-    private let mappingStore = ButtonMappingStore()
+    static let inputShortcutTriggerModeKey = "inputShortcutTriggerMode"
+    static let btleLogRecoveryEnabledKey = "btleLogButtonRecoveryEnabled"
+    static let crossSourceDedupWindowSeconds: TimeInterval = 0.150
+    static let unattributedRedactedRefreshThrottleSeconds: TimeInterval = 10.0
+
+    static let uninstallKnownPreferenceKeys: [String] = [
+        "keyboardWakeKey",
+        "inputShortcutKey",
+        inputShortcutTriggerModeKey,
+        KeyboardSettings.followMigrationDoneKey,
+        "remoteHybridGesture",
+        "quickNoteProvider",
+        "snapNoteNewShortcut",
+        "snapNoteTagName",
+        "snapNoteMCPEndpoint",
+        "snapNoteMCPPort",
+        "showMenuBarIcon",
+        "playRecordingSounds",
+        "recordingSoundTheme",
+        "hasEverConnectedRemote",
+        "hasSeenIMEOnboardingGuide",
+        btleLogRecoveryEnabledKey,
+        "appAppearanceMode",
+        L10n.userDefaultsKey,
+        "remoteButtonMappings.v1",
+        "remoteButtonMappings.jieli011b.v1",
+        KKInputDeviceCatalog.userDefaultsKey,
+        AppUpdater.autoCheckKey,
+        AppUpdater.autoInstallKey,
+        LegacyPreferencesMigrator.migrationDoneKey
+    ]
+
+    private struct ButtonDedupKey: Hashable {
+        let buttonID: String
+        let isDown: Bool
+    }
+
+    private struct RecentButtonEvent {
+        let source: ButtonEventSource
+        let timestamp: TimeInterval
+    }
+
+    private let bluetoothProfileService: BluetoothLoggingProfileService
+    private nonisolated(unsafe) let btleLogRecovery: BTLEServerLogRecovery
+    private let btleDefaults: UserDefaults
+    private let clock: () -> TimeInterval
+    private var bleConnected: Bool = false
+    private var recentButtonEvents: [ButtonDedupKey: RecentButtonEvent] = [:]
+    private var lastUnattributedProfileRefreshAt: TimeInterval? = nil
+    private var btleProfileCheckTask: Task<Void, Never>? = nil
+    private let mappingStore: ButtonMappingStore
+    private var loadedMappingProfile: ButtonMappingProfile = .standard
     private lazy var buttonDispatcher = ButtonActionDispatcher(
         mappings: mappings,
         send: { [weak self] message in
@@ -354,7 +541,7 @@ final class AppModel: ObservableObject {
                message["target"] as? String == "escape" {
                 if self.pendingColdStartVoiceWake && !self.isVoiceActive() {
                     self.cancelColdStartVoiceWake(disableEscapeCancel: true)
-                    self.statusText = "已取消收音"
+                    self.statusText = L10n.t("已取消收音", "Recording cancelled")
                     self.syncVoicePhase()
                 } else if self.isVoiceActive() {
                     self.cancelColdStartVoiceWake(disableEscapeCancel: true)
@@ -370,6 +557,11 @@ final class AppModel: ObservableObject {
     private let audioRouter: AudioSourceRouter
     private let customCommandSender: (([String: Any]) throws -> Void)?
     private let customShortcutSender: (() throws -> Void)?
+    private let customHoldDownSender: ((SystemShortcut) throws -> Void)?
+    private let customHoldUpSender: (() -> Void)?
+    private let heldInputShortcut: HeldSystemShortcut
+    private let autoRefreshDevices: Bool
+    private let weTypeDoctor: WeTypeConfigDoctor
     private let customTargetCapturingCheck: (() -> Bool)?
     private(set) var pendingColdStartVoiceWake = false
     private var coldStartVoiceButtonHeld = false
@@ -390,8 +582,10 @@ final class AppModel: ObservableObject {
 
     private lazy var voice: VoiceCoordinator = VoiceCoordinator(
         beginOutput: { [weak self] session in
-            guard let self, let uid = self.selectedDeviceUID else {
-                throw NSError(domain: "kkMic", code: 10, userInfo: [NSLocalizedDescriptionKey: "未选择虚拟麦克风"])
+            guard let self,
+                  let uid = self.selectedDeviceUID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !uid.isEmpty else {
+                throw NSError(domain: "kkMic", code: 10, userInfo: [NSLocalizedDescriptionKey: L10n.t("未选择虚拟麦克风", "No virtual microphone selected")])
             }
             do {
                 let source = try self.audioRouter.beginSession(
@@ -410,7 +604,11 @@ final class AppModel: ObservableObject {
                 if error == .permissionDenied {
                     self.requiredPermission = "microphone"
                 }
-                throw error
+                throw NSError(
+                    domain: "kkMic.MacMicrophone",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: Self.localizedDescription(for: error)]
+                )
             }
         },
         endOutput: { [weak self] session in
@@ -421,7 +619,16 @@ final class AppModel: ObservableObject {
         },
         command: { [weak self] message in
             guard let self else { throw NSError(domain: "kkMic", code: 11) }
-            try self.sendHelperCommand(message)
+            var enriched = message
+            if enriched["type"] as? String == "set_escape_cancel",
+               enriched["enabled"] as? Bool == true,
+               self.effectiveShortcutDeliveryMode == .hold {
+                let inputDef = self.keyboardSettings.inputDefinition()
+                if inputDef.modifiers.isEmpty && inputDef.systemShortcut.key == nil {
+                    enriched["heldModifierKey"] = inputDef.keyName
+                }
+            }
+            try self.sendHelperCommand(enriched)
         },
         shortcut: { [weak self] in
             guard let self else { throw NSError(domain: "kkMic", code: 12) }
@@ -436,8 +643,36 @@ final class AppModel: ObservableObject {
         isTargetAlreadyCapturing: { [weak self] in
             guard let self else { return false }
             return self.isTargetInputAppCapturing() == true
+        },
+        deliveryModeProvider: { [weak self] in
+            self?.effectiveShortcutDeliveryMode ?? .toggle
+        },
+        holdDown: { [weak self] in
+            guard let self else { throw NSError(domain: "kkMic", code: 12) }
+            try self.holdInputShortcutDown()
+        },
+        holdUp: { [weak self] in
+            self?.releaseHeldInputShortcut()
+        },
+        clock: { [weak self] in
+            self?.clock() ?? ProcessInfo.processInfo.systemUptime
         }
     )
+
+    var effectiveShortcutDeliveryMode: ShortcutRelay.DeliveryMode {
+        switch shortcutTriggerMode {
+        case .toggle:
+            return .toggle
+        case .hold:
+            return .hold
+        case .auto:
+            if weTypeDiagnostic?.isWeTypeRunning == true,
+               weTypeDiagnostic?.detectedMode == .holdToTalk {
+                return .hold
+            }
+            return .toggle
+        }
+    }
 
     var canConnect: Bool { !isSessionActive && isVirtualMicAvailable && !isDriverInstalling }
     var canDisconnect: Bool { isSessionActive }
@@ -446,6 +681,52 @@ final class AppModel: ObservableObject {
     var isVirtualMicAvailable: Bool {
         availableDevices.contains(where: { $0.uid == DriverInstaller.deviceUID })
     }
+    var isJieLi011BRemote: Bool {
+        remoteVariant?.lowercased() == "g9n9n_jieli_011b" || remoteHIDVersion == 0x011B
+    }
+    var activeMappingProfile: ButtonMappingProfile {
+        isJieLi011BRemote ? .jieli011B : .standard
+    }
+    var defaultMappingsForActiveProfile: ButtonMappings {
+        ButtonMappings.defaults(for: activeMappingProfile)
+    }
+    var isPhysicalVoiceKeyMappedToVoice: Bool {
+        let singleIsVoice = mappings.buttons["09"]?.target == "toggleVoiceRecording"
+        let hasDouble = mappings.doubleTapButtons["09"].map { $0.target != "none" } ?? false
+        let hasLong = mappings.longPressButtons["09"].map { $0.target != "none" } ?? false
+        return singleIsVoice && !hasDouble && !hasLong
+    }
+    var primaryVoiceButtonID: String? {
+        let preferredOrder: [String] = isJieLi011BRemote ? ["07", "09"] : ["09", "07"]
+        for id in preferredOrder {
+            if mappings.buttons[id]?.target == "toggleVoiceRecording" {
+                return id
+            }
+        }
+        if let match = RemoteButton.all.first(where: { mappings.buttons[$0.id]?.target == "toggleVoiceRecording" }) {
+            return match.id
+        }
+        if let match = RemoteButton.all.first(where: {
+            mappings.doubleTapButtons[$0.id]?.target == "toggleVoiceRecording"
+                || mappings.longPressButtons[$0.id]?.target == "toggleVoiceRecording"
+        }) {
+            return match.id
+        }
+        return nil
+    }
+    var primaryVoiceButtonName: String? {
+        guard let id = primaryVoiceButtonID else { return nil }
+        return RemoteButton.all.first(where: { $0.id == id })?.name
+    }
+    private var isDelayedHostOpenRemote: Bool {
+        isJieLi011BRemote
+    }
+    private var pendingMappedVoiceToggleEarlyStart = false
+    private let delayedPreWakeDelay: TimeInterval
+    private var awaitingDelayedVoiceButtonOutcome = false
+    private var pendingDelayedStartSound = false
+    private var delayedPreWakeWork: DispatchWorkItem?
+
     var isRemoteConnected: Bool {
         voiceChannelReady && hidConnected
     }
@@ -474,17 +755,22 @@ final class AppModel: ObservableObject {
     }
 
     var wakeKeyTitles: [String] {
-        ["跟随语音软件快捷键", "不启用"] + InputShortcut.choices.map(\.name) + [customWakeTitle]
+        [
+            L10n.t("跟随语音软件快捷键", "Follow Voice App Shortcut"),
+            L10n.t("不启用", "Disabled")
+        ] + InputShortcut.choices.map(\.name) + [customWakeTitle]
     }
 
     var inputKeyTitles: [String] {
         InputShortcut.choices.map(\.name) + [customInputTitle]
     }
 
-    static let voiceModeTitles = [
-        "按一次开始，再按一次结束",
-        "短按切换，长按松开结束"
-    ]
+    static var voiceModeTitles: [String] {
+        [
+            L10n.t("按一次开始，再按一次结束", "Tap to start, tap again to stop"),
+            L10n.t("短按切换，长按松开结束", "Tap to toggle, hold to talk")
+        ]
+    }
 
     init(
         autoRefreshDevices: Bool = true,
@@ -493,15 +779,41 @@ final class AppModel: ObservableObject {
         audioRouter customAudioRouter: AudioSourceRouter? = nil,
         commandSender: (([String: Any]) throws -> Void)? = nil,
         shortcutSender: (() throws -> Void)? = nil,
+        holdDownSender: ((SystemShortcut) throws -> Void)? = nil,
+        holdUpSender: (() -> Void)? = nil,
+        heldShortcutPoster: HeldSystemShortcut.EventPoster? = nil,
+        weTypeDoctor: WeTypeConfigDoctor = WeTypeConfigDoctor(),
         targetCapturingCheck: (() -> Bool)? = nil,
-        coldStartWakeTimeout: TimeInterval = 3.5
+        coldStartWakeTimeout: TimeInterval = 3.5,
+        delayedPreWakeDelay: TimeInterval = 0.12,
+        bluetoothProfileService: BluetoothLoggingProfileService = BluetoothLoggingProfileService(),
+        btleLogRecovery: BTLEServerLogRecovery = BTLEServerLogRecovery(),
+        btleDefaults: UserDefaults = .standard,
+        mappingDefaults: UserDefaults = .standard,
+        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         let resolvedUpdater = updater ?? AppUpdater.shared
+        self.autoRefreshDevices = autoRefreshDevices
         self.updater = resolvedUpdater
         self.customCommandSender = commandSender
         self.customShortcutSender = shortcutSender
+        self.customHoldDownSender = holdDownSender
+        self.customHoldUpSender = holdUpSender
+        if let heldShortcutPoster {
+            self.heldInputShortcut = HeldSystemShortcut(poster: heldShortcutPoster)
+        } else {
+            self.heldInputShortcut = HeldSystemShortcut()
+        }
+        self.weTypeDoctor = weTypeDoctor
         self.customTargetCapturingCheck = targetCapturingCheck
         self.coldStartWakeTimeout = coldStartWakeTimeout
+        self.delayedPreWakeDelay = delayedPreWakeDelay
+        self.bluetoothProfileService = bluetoothProfileService
+        self.btleLogRecovery = btleLogRecovery
+        self.btleDefaults = btleDefaults
+        self.mappingStore = ButtonMappingStore(defaults: mappingDefaults)
+        self.loadedMappingProfile = .standard
+        self.clock = clock
         if let customAudioRouter {
             self.audioRouter = customAudioRouter
         } else if let audioOutput {
@@ -510,7 +822,7 @@ final class AppModel: ObservableObject {
             let coreOutput = KKCoreAudioOutput()
             self.audioRouter = AudioSourceRouter(output: coreOutput, autoRefreshDevices: false)
         }
-        let initialMappings = mappingStore.load()
+        let initialMappings = self.mappingStore.load(profile: .standard)
         self.mappings = initialMappings
         self.voiceModeIndex = 1
         keyboardSettings.migrateSameKeyWakeToFollowIfNeeded()
@@ -518,13 +830,15 @@ final class AppModel: ObservableObject {
         self.wakeSelectionIndex = keyboardSettings.wakeSelection(choices: InputShortcut.choices)
         self.inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         self.chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
+        self.shortcutTriggerMode = UserDefaults.standard.string(forKey: Self.inputShortcutTriggerModeKey)
+            .flatMap(InputShortcutTriggerMode.init(rawValue:)) ?? .auto
         _ = self.voice.setRemoteGesture(.hybrid)
         if keyboardSettings.wakeDefinition() == nil {
             self.keyboardState = .disabled
-            self.keyboardStatusText = "未启用"
+            self.keyboardStatusText = L10n.t("未启用", "Disabled")
         } else {
             self.keyboardState = .stopped
-            self.keyboardStatusText = "未连接"
+            self.keyboardStatusText = L10n.t("未连接", "Disconnected")
         }
         let storedProvider = UserDefaults.standard.string(forKey: quickNoteProviderKey)
             .flatMap(QuickNoteProvider.init(rawValue:)) ?? .appleNotes
@@ -534,7 +848,7 @@ final class AppModel: ObservableObject {
            SnapNoteCoordinator.validTagName(storedTag) {
             self.snapNoteTagName = storedTag.trimmingCharacters(in: .whitespaces)
         } else {
-            self.snapNoteTagName = SnapNoteCoordinator.defaultTagName
+            self.snapNoteTagName = Self.defaultQuickNoteTagName
         }
         let storedPort = UserDefaults.standard.integer(forKey: snapNoteMCPPortKey)
         let fallbackPort = (1...65535).contains(storedPort) ? storedPort : Self.defaultSnapNotePort
@@ -569,10 +883,39 @@ final class AppModel: ObservableObject {
         self.recordingSoundTheme = UserDefaults.standard.string(forKey: recordingSoundThemeKey)
             .flatMap(RecordingSoundTheme.init(rawValue:)) ?? .crisp
         self.hasEverConnectedRemote = UserDefaults.standard.bool(forKey: hasEverConnectedRemoteKey)
+        self.btleLogRecoveryEnabled = btleDefaults.bool(forKey: Self.btleLogRecoveryEnabledKey)
 
         let serviceStatus = SMAppService.mainApp.status
         self.launchAtLogin = (serviceStatus == .enabled)
         self.loginItemRequiresApproval = (serviceStatus == .requiresApproval)
+
+        btleLogRecovery.onButtonEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if event.isDown {
+                    self.handleButtonDown(event.buttonID, source: .btleLog)
+                } else {
+                    self.handleButtonUp(event.buttonID, source: .btleLog)
+                }
+            }
+        }
+        btleLogRecovery.onRedactedObserved = { [weak self] attributed in
+            Task { @MainActor [weak self] in
+                self?.handleBtleRedactedObserved(attributed: attributed)
+            }
+        }
+        btleLogRecovery.onStateChange = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !self.btleLogRecoveryEnabled && state != .disabled {
+                    return
+                }
+                if self.btlePrivateDataRedacted && state == .active {
+                    return
+                }
+                self.btleLogRecoveryState = state
+            }
+        }
 
         bridge.onStatus = { [weak self] text in
             self?.statusText = text
@@ -583,13 +926,17 @@ final class AppModel: ObservableObject {
         buttonDispatcher.createSnapNote = { [weak self] in
             self?.createSnapNote()
         }
+        buttonDispatcher.toggleVoice = { [weak self] in
+            self?.triggerMappedVoiceToggle()
+        }
+        buttonDispatcher.skipNativeVoiceButtonSingleTap = true
         self.selectedMacMicUID = audioRouter.selectedMacMicUID
         audioRouter.onPermissionDenied = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.requiredPermission = "microphone"
                 self.currentAudioSource = nil
-                self.voice.audioFailed("需要麦克风权限")
+                self.voice.audioFailed(L10n.t("需要麦克风权限", "Microphone permission required"))
                 self.connectionPhase = .permissionRequired("microphone")
             }
         }
@@ -610,10 +957,14 @@ final class AppModel: ObservableObject {
         }
 
         updateCustomShortcutTitles()
+        if btleLogRecoveryEnabled {
+            refreshBluetoothLoggingProfileStatus()
+        }
         if autoRefreshDevices {
             refreshDevices()
             installAudioDevicesListener()
         }
+        refreshWeTypeDiagnostic()
     }
 
     deinit {
@@ -695,11 +1046,11 @@ final class AppModel: ObservableObject {
     func confirmDiscardOrSaveIfNeeded() -> Bool {
         guard unsavedPage != nil else { return true }
         let alert = NSAlert()
-        alert.messageText = "有未保存的修改"
-        alert.informativeText = "是否在离开当前页面前保存修改？"
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "不保存")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = L10n.t("有未保存的修改", "Unsaved Changes")
+        alert.informativeText = L10n.t("是否在离开当前页面前保存修改？", "Do you want to save your changes before leaving this page?")
+        alert.addButton(withTitle: L10n.t("保存", "Save"))
+        alert.addButton(withTitle: L10n.t("不保存", "Don't Save"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         alert.window.appearance = Self.currentWindowAppearance
 
         switch alert.runModal() {
@@ -760,10 +1111,11 @@ final class AppModel: ObservableObject {
             selectedDeviceIndex = 0
             selectedDeviceUID = nil
             deviceLoadFailed = true
-            statusText = "读取音频设备失败：\(error)"
+            statusText = L10n.f("读取音频设备失败：%@", "Failed to load audio devices: %@", String(describing: error))
         }
         refreshMacMics()
         reconcileDriverStatusAfterDeviceRefresh()
+        refreshWeTypeDiagnostic()
     }
 
     func reconcileDriverStatusAfterDeviceRefresh() {
@@ -775,25 +1127,34 @@ final class AppModel: ObservableObject {
             pendingAutoConnectAfterDriverInstall = false
 
             if let msg = driverInstallMessage,
-               msg.contains("正在等待") || msg.contains("已卸载") {
-                driverInstallMessage = wasWaitingAutoConnect ? "kkMic 驱动已就绪" : nil
+               msg.contains("正在等待") || msg.contains("已卸载")
+                || msg.localizedCaseInsensitiveContains("waiting")
+                || msg.localizedCaseInsensitiveContains("uninstalled") {
+                driverInstallMessage = wasWaitingAutoConnect ? L10n.t("kkMic 驱动已就绪", "kkMic driver is ready") : nil
             }
             if !isSessionActive,
                statusText == "需要安装 kkMic"
                 || statusText == "需要安装 kkMic 虚拟麦克风驱动"
-                || statusText == "正在等待虚拟麦克风就绪…" {
-                statusText = wasWaitingAutoConnect ? "kkMic 驱动已就绪" : "未连接"
+                || statusText == "正在等待虚拟麦克风就绪…"
+                || statusText == "kkMic driver required"
+                || statusText == "kkMic virtual mic driver required"
+                || statusText == "Waiting for virtual microphone…" {
+                statusText = wasWaitingAutoConnect
+                    ? L10n.t("kkMic 驱动已就绪", "kkMic driver is ready")
+                    : L10n.t("未连接", "Disconnected")
             }
             if wasWaitingAutoConnect && canConnect {
                 connect()
             }
         } else if !isDriverInstalling {
             if let msg = driverInstallMessage,
-               msg == "kkMic 已就绪" || msg == "kkMic 驱动已就绪" {
+               msg == "kkMic 已就绪" || msg == "kkMic 驱动已就绪"
+                || msg == "kkMic is ready" || msg == "kkMic driver is ready" {
                 driverInstallMessage = nil
             }
-            if statusText == "kkMic 已安装" || statusText == "kkMic 驱动已就绪" {
-                statusText = "需要安装 kkMic 虚拟麦克风驱动"
+            if statusText == "kkMic 已安装" || statusText == "kkMic 驱动已就绪"
+                || statusText == "kkMic installed" || statusText == "kkMic driver is ready" {
+                statusText = L10n.t("需要安装 kkMic 虚拟麦克风驱动", "kkMic virtual mic driver required")
             }
         }
     }
@@ -815,8 +1176,11 @@ final class AppModel: ObservableObject {
             guard !Task.isCancelled, let self, !self.isVirtualMicAvailable else { return }
             self.driverRecoveryTask = nil
             self.pendingAutoConnectAfterDriverInstall = false
-            self.driverInstallMessage = "驱动文件已写入，但系统音频服务尚未加载完成，请点击「刷新」或重启电脑"
-            self.statusText = "等待系统加载虚拟麦克风"
+            self.driverInstallMessage = L10n.t(
+                "驱动文件已写入，但系统音频服务尚未加载完成，请点击「刷新」或重启电脑",
+                "Driver installed, but macOS audio hasn't loaded yet. Click Refresh or restart your Mac."
+            )
+            self.statusText = L10n.t("等待系统加载虚拟麦克风", "Waiting for system to load virtual mic")
         }
     }
 
@@ -824,6 +1188,7 @@ final class AppModel: ObservableObject {
         guard availableDevices.indices.contains(index) else { return }
         selectedDeviceIndex = index
         selectedDeviceUID = availableDevices[index].uid
+        refreshWeTypeDiagnostic()
     }
 
     func refreshMacMics() {
@@ -843,7 +1208,13 @@ final class AppModel: ObservableObject {
     }
 
     var selectedMacMicTitle: String {
-        audioRouter.selectedMacMicTitle
+        if selectedMacMicUID.isEmpty {
+            return L10n.t("系统默认", "System Default")
+        }
+        if let match = availableMacMics.first(where: { $0.uid == selectedMacMicUID }) {
+            return match.displayName
+        }
+        return L10n.t("系统默认", "System Default")
     }
 
     var activeOrStandbySource: AudioSource {
@@ -856,7 +1227,7 @@ final class AppModel: ObservableObject {
     func installDriver(reinstall: Bool = false, autoConnectAfterInstall: Bool = true) {
         guard !isDriverInstalling else { return }
         guard !isRecording else {
-            statusText = "收音中，无法安装驱动"
+            statusText = L10n.t("收音中，无法安装驱动", "Cannot install driver while recording")
             return
         }
         driverRecoveryTask?.cancel()
@@ -864,8 +1235,10 @@ final class AppModel: ObservableObject {
         pendingAutoConnectAfterDriverInstall = false
         isDriverInstalling = true
         driverInstallError = nil
-        driverInstallMessage = reinstall ? "正在重新安装 kkMic…" : "正在安装 kkMic…"
-        statusText = driverInstallMessage ?? "正在安装驱动…"
+        driverInstallMessage = reinstall
+            ? L10n.t("正在重新安装 kkMic…", "Reinstalling kkMic driver…")
+            : L10n.t("正在安装 kkMic…", "Installing kkMic driver…")
+        statusText = driverInstallMessage ?? L10n.t("正在安装驱动…", "Installing driver…")
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -875,15 +1248,18 @@ final class AppModel: ObservableObject {
                 self.refreshDevices()
                 if self.isVirtualMicAvailable {
                     self.driverInstallError = nil
-                    self.driverInstallMessage = "kkMic 驱动已就绪"
-                    self.statusText = "kkMic 驱动已就绪"
+                    self.driverInstallMessage = L10n.t("kkMic 驱动已就绪", "kkMic driver is ready")
+                    self.statusText = L10n.t("kkMic 驱动已就绪", "kkMic driver is ready")
                     if autoConnectAfterInstall && self.canConnect {
                         self.connect()
                     }
                 } else {
                     self.driverInstallError = nil
-                    self.driverInstallMessage = "驱动文件已写入，正在等待系统音频服务恢复…"
-                    self.statusText = "正在等待虚拟麦克风就绪…"
+                    self.driverInstallMessage = L10n.t(
+                        "驱动文件已写入，正在等待系统音频服务恢复…",
+                        "Driver installed, waiting for macOS audio service to recover…"
+                    )
+                    self.statusText = L10n.t("正在等待虚拟麦克风就绪…", "Waiting for virtual microphone…")
                     self.pendingAutoConnectAfterDriverInstall = autoConnectAfterInstall
                     self.startDriverRecoveryPolling()
                 }
@@ -901,16 +1277,19 @@ final class AppModel: ObservableObject {
     func promptUninstallDialog() {
         guard !isDriverInstalling else { return }
         guard !isRecording else {
-            statusText = "收音中，无法卸载"
+            statusText = L10n.t("收音中，无法卸载", "Cannot uninstall while recording")
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "卸载 kkMic 驱动或应用"
-        alert.informativeText = "卸载后请在语音输入软件（豆包 / Vokie 等）中将麦克风改回「系统默认」，以免语音软件录不到声音。"
-        alert.addButton(withTitle: "仅卸载驱动")
-        alert.addButton(withTitle: "彻底卸载 kkMic")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = L10n.t("卸载 kkMic 驱动或应用", "Uninstall kkMic Driver or App")
+        alert.informativeText = L10n.t(
+            "卸载后请在语音输入软件（豆包 / Vokie 等）中将麦克风改回「系统默认」，以免语音软件录不到声音。",
+            "After uninstalling, switch your voice dictation app's microphone back to System Default so it continues recording normally."
+        )
+        alert.addButton(withTitle: L10n.t("仅卸载驱动", "Uninstall Driver Only"))
+        alert.addButton(withTitle: L10n.t("彻底卸载 kkMic", "Uninstall kkMic Completely"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         if alert.buttons.indices.contains(1) {
             alert.buttons[1].hasDestructiveAction = true
         }
@@ -929,7 +1308,7 @@ final class AppModel: ObservableObject {
     func uninstallDriverOnly() {
         guard !isDriverInstalling else { return }
         guard !isRecording else {
-            statusText = "收音中，无法卸载驱动"
+            statusText = L10n.t("收音中，无法卸载驱动", "Cannot uninstall driver while recording")
             return
         }
         if isSessionActive {
@@ -940,8 +1319,8 @@ final class AppModel: ObservableObject {
         pendingAutoConnectAfterDriverInstall = false
         isDriverInstalling = true
         driverInstallError = nil
-        driverInstallMessage = "正在卸载 kkMic…"
-        statusText = "正在卸载 kkMic…"
+        driverInstallMessage = L10n.t("正在卸载 kkMic…", "Uninstalling kkMic driver…")
+        statusText = L10n.t("正在卸载 kkMic…", "Uninstalling kkMic driver…")
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -950,8 +1329,11 @@ final class AppModel: ObservableObject {
                 self.refreshDevices()
                 self.isDriverInstalling = false
                 self.driverInstallError = nil
-                self.driverInstallMessage = "已卸载驱动（请将语音软件麦克风改回系统默认）"
-                self.statusText = "已卸载 kkMic"
+                self.driverInstallMessage = L10n.t(
+                    "已卸载驱动（请将语音软件麦克风改回系统默认）",
+                    "Driver uninstalled (switch your voice app mic back to System Default)"
+                )
+                self.statusText = L10n.t("已卸载 kkMic", "kkMic driver uninstalled")
             } catch {
                 self.isDriverInstalling = false
                 self.driverInstallMessage = nil
@@ -965,7 +1347,7 @@ final class AppModel: ObservableObject {
     func uninstallAppCompletely() {
         guard !isDriverInstalling else { return }
         guard !isRecording else {
-            statusText = "收音中，无法卸载"
+            statusText = L10n.t("收音中，无法卸载", "Cannot uninstall while recording")
             return
         }
         if isSessionActive {
@@ -976,8 +1358,8 @@ final class AppModel: ObservableObject {
         pendingAutoConnectAfterDriverInstall = false
         isDriverInstalling = true
         driverInstallError = nil
-        driverInstallMessage = "正在彻底卸载 kkMic…"
-        statusText = "正在彻底卸载 kkMic…"
+        driverInstallMessage = L10n.t("正在彻底卸载 kkMic…", "Uninstalling kkMic completely…")
+        statusText = L10n.t("正在彻底卸载 kkMic…", "Uninstalling kkMic completely…")
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -995,28 +1377,7 @@ final class AppModel: ObservableObject {
                 if UserDefaults.standard.persistentDomain(forName: "local.kkmic.app") != nil {
                     UserDefaults.standard.removePersistentDomain(forName: "local.kkmic.app")
                 }
-                let knownKeys = [
-                    "keyboardWakeKey",
-                    "inputShortcutKey",
-                    KeyboardSettings.followMigrationDoneKey,
-                    "remoteHybridGesture",
-                    self.quickNoteProviderKey,
-                    self.snapShortcutKey,
-                    self.snapTagKey,
-                    self.snapNoteMCPEndpointKey,
-                    self.snapNoteMCPPortKey,
-                    self.showMenuBarIconKey,
-                    self.playRecordingSoundsKey,
-                    self.recordingSoundThemeKey,
-                    self.hasEverConnectedRemoteKey,
-                    self.hasSeenIMEOnboardingGuideKey,
-                    "appAppearanceMode",
-                    "remoteButtonMappings.v1",
-                    KKInputDeviceCatalog.userDefaultsKey,
-                    AppUpdater.autoCheckKey,
-                    AppUpdater.autoInstallKey,
-                    LegacyPreferencesMigrator.migrationDoneKey
-                ]
+                let knownKeys = Self.uninstallKnownPreferenceKeys
                 for key in knownKeys {
                     UserDefaults.standard.removeObject(forKey: key)
                 }
@@ -1042,12 +1403,15 @@ final class AppModel: ObservableObject {
         if isVirtualMicAvailable || DriverInstaller.isDeviceAvailable {
             return true
         }
-        statusText = "需要安装 kkMic"
+        statusText = L10n.t("需要安装 kkMic", "kkMic driver required")
         let alert = NSAlert()
-        alert.messageText = "需要安装 kkMic 才能使用"
-        alert.informativeText = "点击「安装」并授权管理员权限，即可完成内置虚拟麦克风驱动安装。"
-        alert.addButton(withTitle: "安装")
-        alert.addButton(withTitle: "稍后")
+        alert.messageText = L10n.t("需要安装 kkMic 才能使用", "Install kkMic Virtual Microphone Driver")
+        alert.informativeText = L10n.t(
+            "点击「安装」并授权管理员权限，即可完成内置虚拟麦克风驱动安装。",
+            "Click Install and grant administrator permission to install the built-in virtual microphone driver."
+        )
+        alert.addButton(withTitle: L10n.t("安装", "Install"))
+        alert.addButton(withTitle: L10n.t("稍后", "Later"))
         alert.window.appearance = Self.currentWindowAppearance
         if alert.runModal() == .alertFirstButtonReturn {
             installDriver(reinstall: false, autoConnectAfterInstall: true)
@@ -1071,7 +1435,9 @@ final class AppModel: ObservableObject {
     }
 
     var emptyDevicePlaceholderTitle: String {
-        deviceLoadFailed ? "读取设备失败" : "无可用虚拟麦克风"
+        deviceLoadFailed
+            ? L10n.t("读取设备失败", "Failed to load devices")
+            : L10n.t("无可用虚拟麦克风", "No virtual microphone available")
     }
 
     private func promptShortcutSafely(previous: ShortcutDefinition?, globalWake: Bool) -> ShortcutDefinition? {
@@ -1090,14 +1456,17 @@ final class AppModel: ObservableObject {
     func configureForVoiceTesting(deviceUID: String = DriverInstaller.deviceUID) {
         selectedDeviceUID = deviceUID
         playRecordingSounds = false
-        mappings = .defaults
-        buttonDispatcher.mappings = .defaults
+        loadedMappingProfile = activeMappingProfile
+        let profileDefaults = defaultMappingsForActiveProfile
+        mappings = profileDefaults
+        buttonDispatcher.mappings = profileDefaults
         _ = voice.setRemoteGesture(.hybrid)
         _ = voice.setKeyboardPassThrough(false)
         requiredPermission = nil
         isRemoteInStandby = false
         isSessionActive = true
         connectionPhase = .connecting
+        refreshWeTypeDiagnostic()
     }
 
     private func sendHelperCommand(_ message: [String: Any]) throws {
@@ -1116,6 +1485,53 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func holdInputShortcutDown() throws {
+        if let customHoldDownSender {
+            try customHoldDownSender(chosenInputShortcut)
+        } else {
+            try heldInputShortcut.press(chosenInputShortcut)
+        }
+    }
+
+    private func releaseHeldInputShortcut() {
+        if let customHoldUpSender {
+            customHoldUpSender()
+        } else {
+            heldInputShortcut.release()
+        }
+    }
+
+    func setShortcutTriggerMode(_ mode: InputShortcutTriggerMode) {
+        shortcutTriggerMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.inputShortcutTriggerModeKey)
+        refreshWeTypeDiagnostic()
+    }
+
+    func refreshWeTypeDiagnostic() {
+        let trimmedUID = selectedDeviceUID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedUID = (trimmedUID?.isEmpty == false) ? trimmedUID! : DriverInstaller.deviceUID
+        let next = weTypeDoctor.diagnose(
+            expectedMicUID: expectedUID,
+            inputDefinition: keyboardSettings.inputDefinition()
+        )
+        if weTypeDiagnostic != next {
+            weTypeDiagnostic = next
+        }
+    }
+
+    private func refreshAutoShortcutModeBeforeVoiceStart() {
+        guard shortcutTriggerMode == .auto else { return }
+        refreshWeTypeDiagnostic()
+    }
+
+    private func prewarmRecordingSoundsIfNeeded() {
+        guard autoRefreshDevices, playRecordingSounds else { return }
+        let theme = recordingSoundTheme
+        Task { @MainActor in
+            SoundCuePlayer.shared.prewarm(theme: theme)
+        }
+    }
+
     private func isTargetInputAppCapturing() -> Bool? {
         if let customTargetCapturingCheck {
             return customTargetCapturingCheck()
@@ -1127,7 +1543,7 @@ final class AppModel: ObservableObject {
     private func armColdStartVoiceWake(buttonHeld: Bool = true) {
         guard isSessionActive, !isVoiceActive(), requiredPermission == nil else { return }
         guard snapTask == nil else {
-            statusText = "正在创建闪念笔记，稍后再试"
+            statusText = L10n.t("正在创建闪念笔记，稍后再试", "Creating quick note, please wait")
             return
         }
         let wasAlreadyPending = pendingColdStartVoiceWake
@@ -1137,7 +1553,7 @@ final class AppModel: ObservableObject {
         }
         coldStartAutoTriggeredAt = nil
         ignoringColdStartEchoRelease = false
-        statusText = "正在唤醒遥控器收音…"
+        statusText = L10n.t("正在唤醒遥控器收音…", "Waking remote microphone…")
         if !wasAlreadyPending {
             try? sendHelperCommand(["type": "set_escape_cancel", "enabled": true])
         }
@@ -1146,7 +1562,10 @@ final class AppModel: ObservableObject {
             guard let self, self.pendingColdStartVoiceWake else { return }
             self.cancelColdStartVoiceWake(disableEscapeCancel: true)
             if !self.voiceChannelReady && !self.isVoiceActive() {
-                self.statusText = "遥控器语音通道连接超时，请再按一次语音键"
+                self.statusText = L10n.t(
+                    "遥控器语音通道连接超时，请再按一次语音键",
+                    "Remote voice channel timed out — press the voice button again"
+                )
             }
             self.syncVoicePhase()
         }
@@ -1195,10 +1614,10 @@ final class AppModel: ObservableObject {
         guard isSessionActive else {
             if wakeDefinition == nil {
                 keyboardState = .disabled
-                keyboardStatusText = "未启用"
+                keyboardStatusText = L10n.t("未启用", "Disabled")
             } else {
                 keyboardState = .stopped
-                keyboardStatusText = "未连接"
+                keyboardStatusText = L10n.t("未连接", "Disconnected")
             }
             return
         }
@@ -1240,6 +1659,7 @@ final class AppModel: ObservableObject {
         inputSelectionIndex = keyboardSettings.inputSelection(choices: choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
         syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
+        refreshWeTypeDiagnostic()
     }
 
     func promptCustomInputShortcut() {
@@ -1250,6 +1670,7 @@ final class AppModel: ObservableObject {
         inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
         syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
+        refreshWeTypeDiagnostic()
     }
 
     private func syncWakeShortcutState(reloadHelper: Bool) {
@@ -1260,10 +1681,10 @@ final class AppModel: ObservableObject {
         if !isSessionActive {
             if keyboardSettings.wakeDefinition() == nil {
                 keyboardState = .disabled
-                keyboardStatusText = "未启用"
+                keyboardStatusText = L10n.t("未启用", "Disabled")
             } else {
                 keyboardState = .stopped
-                keyboardStatusText = "未连接"
+                keyboardStatusText = L10n.t("未连接", "Disconnected")
             }
         }
         if reloadHelper {
@@ -1281,18 +1702,90 @@ final class AppModel: ObservableObject {
         let choices = InputShortcut.choices
         if keyboardSettings.wakeSelection(choices: choices) == KeyboardSettings.customSelectionIndex(choicesCount: choices.count),
            let definition = keyboardSettings.wakeDefinition() {
-            customWakeTitle = "自定义：\(definition.displayString)"
+            customWakeTitle = L10n.f("自定义：%@", "Custom: %@", definition.displayString)
         } else {
-            customWakeTitle = "自定义…"
+            customWakeTitle = L10n.t("自定义…", "Custom…")
         }
         if keyboardSettings.inputSelection(choices: choices) == choices.count {
-            customInputTitle = "自定义：\(keyboardSettings.inputDefinition().displayString)"
+            customInputTitle = L10n.f("自定义：%@", "Custom: %@", keyboardSettings.inputDefinition().displayString)
         } else {
-            customInputTitle = "自定义…"
+            customInputTitle = L10n.t("自定义…", "Custom…")
         }
     }
 
-    // MARK: - Appearance, Menu Bar & Login Item
+    // MARK: - Language, Appearance, Menu Bar & Login Item
+
+    func setAppLanguage(_ language: AppLanguage) {
+        UserDefaults.standard.set(language.rawValue, forKey: L10n.userDefaultsKey)
+        appLanguage = language
+        updateCustomShortcutTitles()
+        if UserDefaults.standard.string(forKey: snapTagKey) == nil {
+            snapNoteTagName = Self.defaultQuickNoteTagName
+        }
+        if keyboardSettings.wakeDefinition() == nil {
+            keyboardStatusText = L10n.t("未启用", "Disabled")
+        } else if !isSessionActive {
+            keyboardStatusText = L10n.t("未连接", "Disconnected")
+        } else {
+            keyboardStatusText = keyboardStatus.text
+        }
+        if !isDriverInstalling {
+            switch connectionPhase {
+            case .disconnected:
+                if statusText == "等待系统加载虚拟麦克风" || statusText == "Waiting for system to load virtual mic" {
+                    statusText = L10n.t("等待系统加载虚拟麦克风", "Waiting for system to load virtual mic")
+                } else if !isVirtualMicAvailable && !deviceLoadFailed
+                    && (statusText == "需要安装 kkMic"
+                        || statusText == "需要安装 kkMic 虚拟麦克风驱动"
+                        || statusText == "kkMic driver required"
+                        || statusText == "kkMic virtual mic driver required") {
+                    statusText = L10n.t("需要安装 kkMic 虚拟麦克风驱动", "kkMic virtual mic driver required")
+                } else {
+                    statusText = L10n.t("未连接", "Disconnected")
+                }
+            case .connecting:
+                statusText = L10n.t("等待系统蓝牙连接遥控器…", "Waiting for Bluetooth remote…")
+            case .standby:
+                statusText = hasEverConnectedRemote
+                    ? L10n.t("遥控器离线（使用备用麦克风）", "Remote offline (using backup mic)")
+                    : L10n.t("未发现遥控器", "No remote found")
+            case .keysConnected:
+                statusText = L10n.t("已检测到遥控器按键，正在连接语音通道…", "Remote buttons detected, connecting voice channel…")
+            case .voiceReady:
+                statusText = L10n.t("已连接", "Connected")
+            case .recording:
+                statusText = recordingFrames > 0
+                    ? L10n.f("收音中（%d 帧）", "Recording (%d frames)", recordingFrames)
+                    : L10n.t("收音中", "Recording")
+            case .permissionRequired(let perm):
+                statusText = permissionTitle(for: perm)
+            case .error:
+                break
+            }
+            if let msg = driverInstallMessage {
+                if msg == "kkMic 已就绪" || msg == "kkMic 驱动已就绪"
+                    || msg == "kkMic is ready" || msg == "kkMic driver is ready" {
+                    driverInstallMessage = L10n.t("kkMic 驱动已就绪", "kkMic driver is ready")
+                } else if msg.contains("尚未加载完成") || msg.localizedCaseInsensitiveContains("hasn't loaded") {
+                    driverInstallMessage = L10n.t(
+                        "驱动文件已写入，但系统音频服务尚未加载完成，请点击「刷新」或重启电脑",
+                        "Driver installed, but macOS audio hasn't loaded yet. Click Refresh or restart your Mac."
+                    )
+                } else if msg.contains("正在等待") || msg.localizedCaseInsensitiveContains("waiting") {
+                    driverInstallMessage = L10n.t(
+                        "驱动文件已写入，正在等待系统音频服务恢复…",
+                        "Driver installed, waiting for macOS audio service to recover…"
+                    )
+                } else if msg.contains("已卸载") || msg.localizedCaseInsensitiveContains("uninstalled") {
+                    driverInstallMessage = L10n.t(
+                        "已卸载驱动（请将语音软件麦克风改回系统默认）",
+                        "Driver uninstalled (switch your voice app mic back to System Default)"
+                    )
+                }
+            }
+        }
+        onLanguageChanged?()
+    }
 
     func setAppearanceMode(_ mode: AppAppearanceMode) {
         appearanceMode = mode
@@ -1328,6 +1821,7 @@ final class AppModel: ObservableObject {
         playRecordingSounds = enabled
         UserDefaults.standard.set(enabled, forKey: playRecordingSoundsKey)
         if enabled {
+            prewarmRecordingSoundsIfNeeded()
             SoundCuePlayer.shared.play(.start, theme: recordingSoundTheme)
         }
     }
@@ -1335,6 +1829,7 @@ final class AppModel: ObservableObject {
     func setRecordingSoundTheme(_ theme: RecordingSoundTheme) {
         recordingSoundTheme = theme
         UserDefaults.standard.set(theme.rawValue, forKey: recordingSoundThemeKey)
+        prewarmRecordingSoundsIfNeeded()
         SoundCuePlayer.shared.play(.start, theme: theme)
     }
 
@@ -1350,13 +1845,13 @@ final class AppModel: ObservableObject {
             launchAtLogin = current == .enabled
             loginItemRequiresApproval = current == .requiresApproval
             if current == .requiresApproval {
-                statusText = "需在系统设置「登录项」中允许"
+                statusText = L10n.t("需在系统设置「登录项」中允许", "Approve kkMic in System Settings › Login Items")
             }
         } catch {
             let current = SMAppService.mainApp.status
             launchAtLogin = current == .enabled
             loginItemRequiresApproval = current == .requiresApproval
-            statusText = "开机启动设置失败：\(error.localizedDescription)"
+            statusText = L10n.f("开机启动设置失败：%@", "Failed to update Launch at Login: %@", error.localizedDescription)
         }
     }
 
@@ -1365,12 +1860,12 @@ final class AppModel: ObservableObject {
     func connect() {
         guard !isSessionActive else { return }
         guard isVirtualMicAvailable else {
-            statusText = "需要安装 kkMic"
+            statusText = L10n.t("需要安装 kkMic", "kkMic driver required")
             return
         }
         guard !isDriverInstalling else { return }
         guard let resourceURL = Bundle.main.resourceURL else {
-            statusText = "找不到应用资源。"
+            statusText = L10n.t("找不到应用资源。", "Application resources not found.")
             return
         }
         let index = selectedDeviceIndex
@@ -1378,7 +1873,7 @@ final class AppModel: ObservableObject {
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
         let wakeDefinition = keyboardSettings.wakeDefinition()
         guard voice.setRemoteGesture(.hybrid) else {
-            statusText = "收音中，无法操作"
+            statusText = L10n.t("收音中，无法操作", "Unavailable while recording")
             return
         }
         // Start the remote audio route before Vokie receives its toggle. Passing
@@ -1386,7 +1881,7 @@ final class AppModel: ObservableObject {
         // has attached to the virtual microphone, which yields an empty recording.
         let passThrough = false
         guard voice.setKeyboardPassThrough(passThrough) else {
-            statusText = "收音中，无法操作"
+            statusText = L10n.t("收音中，无法操作", "Unavailable while recording")
             return
         }
         let selectedWake = wakeDefinition?.keyName
@@ -1411,6 +1906,8 @@ final class AppModel: ObservableObject {
                 }
             }
             isSessionActive = true
+            syncVoiceKeyHelperGate()
+            prewarmRecordingSoundsIfNeeded()
             if !hasEverConnectedRemote {
                 try? bridge.send(["type": "scan_remote", "duration": 60])
             }
@@ -1418,7 +1915,7 @@ final class AppModel: ObservableObject {
             keyboardStatus.receive(["type": "helper_process_exited"])
             if keyboardSettings.wakeDefinition() == nil {
                 keyboardState = .disabled
-                keyboardStatusText = "未启用"
+                keyboardStatusText = L10n.t("未启用", "Disabled")
             } else {
                 keyboardState = keyboardStatus.state
                 keyboardStatusText = keyboardStatus.text
@@ -1450,12 +1947,15 @@ final class AppModel: ObservableObject {
         isRemoteInStandby = false
         if !isRemoteConnected {
             connectionPhase = .connecting
-            statusText = "正在搜索遥控器…"
+            statusText = L10n.t("正在搜索遥控器…", "Scanning for remote…")
         }
         try? sendHelperCommand(["type": "scan_remote", "duration": duration])
     }
 
     func disconnect() {
+        pendingMappedVoiceToggleEarlyStart = false
+        cancelDelayedPreWake()
+        pendingDelayedStartSound = false
         stopInputAppWatchdog()
         snapTask?.cancel()
         if let adapter = snapAdapter { Task { await adapter.helperDisconnected() } }
@@ -1463,27 +1963,358 @@ final class AppModel: ObservableObject {
         voice.cancel()
         cancelColdStartVoiceWake(disableEscapeCancel: true)
         voice.setReady(false)
+        releaseHeldInputShortcut()
         _ = audioRouter.endSession()
         currentAudioSource = nil
+        stopBtleLogRecoveryForTeardown()
         bridge.stop()
     }
 
+    func shutdown() {
+        disconnect()
+        releaseHeldInputShortcut()
+    }
+
+    // MARK: - Bluetooth Log Button Recovery
+
+    func setBtleLogRecoveryEnabled(_ enabled: Bool) {
+        btleLogRecoveryEnabled = enabled
+        btleDefaults.set(enabled, forKey: Self.btleLogRecoveryEnabledKey)
+        if enabled {
+            reconcileBtleLogRecovery()
+            refreshBluetoothLoggingProfileStatus()
+        } else {
+            btleProfileCheckTask?.cancel()
+            btleProfileCheckTask = nil
+            isCheckingBtleProfile = false
+            btlePrivateDataRedacted = false
+            btleLogRecovery.clearRedactedLatch()
+            btleLogRecovery.stop(reasonState: .disabled)
+            btleLogRecoveryState = .disabled
+        }
+    }
+
+    func refreshBluetoothLoggingProfileStatus() {
+        btleProfileCheckTask?.cancel()
+        btleProfileCheckTask = Task { @MainActor [weak self] in
+            await self?.refreshBluetoothLoggingProfileStatusAsync()
+        }
+    }
+
+    func refreshBluetoothLoggingProfileStatusAsync() async {
+        isCheckingBtleProfile = true
+        let status = await bluetoothProfileService.checkStatus()
+        guard !Task.isCancelled else {
+            isCheckingBtleProfile = false
+            return
+        }
+        btleProfileStatus = status
+        isCheckingBtleProfile = false
+        reconcileBtleLogRecovery()
+    }
+
+    func installBluetoothLoggingProfile() {
+        let opened = bluetoothProfileService.openBundledProfile()
+        if !opened {
+            statusText = L10n.t(
+                "未找到蓝牙日志描述文件",
+                "Bluetooth logging profile not found"
+            )
+        }
+    }
+
+    func openBluetoothDeviceManagementSettings() {
+        _ = bluetoothProfileService.openDeviceManagementSettings()
+    }
+
+    func recheckAfterPrivateDataRedaction() {
+        btlePrivateDataRedacted = false
+        btleLogRecovery.clearRedactedLatch()
+        reconcileBtleLogRecovery()
+        refreshBluetoothLoggingProfileStatus()
+    }
+
+    func handleBtleRedactedObserved(attributed: Bool) {
+        if attributed {
+            btlePrivateDataRedacted = true
+            btleLogRecoveryState = .pausedPrivateDataRedacted
+            reconcileBtleLogRecovery()
+        } else {
+            let now = clock()
+            if let last = lastUnattributedProfileRefreshAt,
+               (now - last) < Self.unattributedRedactedRefreshThrottleSeconds {
+                return
+            }
+            lastUnattributedProfileRefreshAt = now
+            refreshBluetoothLoggingProfileStatus()
+        }
+    }
+
+    func reconcileBtleLogRecovery() {
+        btleLogRecovery.updateTarget(
+            peripheralUUID: connectedPeripheralUUID,
+            layout: resolvedBtleReportLayout,
+            nativeSingleKeyConfirmed: nativeSingleKeyHIDConfirmed
+        )
+
+        guard btleLogRecoveryEnabled else {
+            btleLogRecovery.stop(reasonState: .disabled)
+            btleLogRecoveryState = .disabled
+            return
+        }
+
+        if btlePrivateDataRedacted {
+            btleLogRecovery.stop(reasonState: .pausedPrivateDataRedacted)
+            btleLogRecoveryState = .pausedPrivateDataRedacted
+            return
+        }
+
+        guard btleProfileStatus == .installed else {
+            btleLogRecovery.stop(reasonState: .waitingForProfile)
+            btleLogRecoveryState = .waitingForProfile
+            return
+        }
+
+        if nativeSingleKeyHIDConfirmed {
+            btleLogRecovery.stop(reasonState: .disabled)
+            btleLogRecoveryState = .disabled
+            return
+        }
+
+        guard connectedPeripheralUUID != nil else {
+            btleLogRecovery.stop(reasonState: .waitingForRemote)
+            btleLogRecoveryState = .waitingForRemote
+            return
+        }
+
+        btleLogRecovery.start(profileStatus: btleProfileStatus)
+    }
+
+    private func stopBtleLogRecoveryForTeardown() {
+        btleProfileCheckTask?.cancel()
+        btleProfileCheckTask = nil
+        isCheckingBtleProfile = false
+        bleConnected = false
+        clearRemoteMetadata(keepPeripheralUUID: false)
+        recentButtonEvents.removeAll()
+        btleLogRecovery.stop(reasonState: .disabled)
+        // Drain pending async work on BTLEServerLogRecovery's serial queue so teardown is deterministic
+        // and no background queue block retains the final reference during deallocation.
+        _ = btleLogRecovery.state
+        btleLogRecoveryState = .disabled
+    }
+
+    private var isKnownShortReportBatch: Bool {
+        if remoteRequiresBtleLogRecovery {
+            return true
+        }
+        if let variant = remoteVariant?.lowercased(),
+           variant == "g9n9n_jieli_011b"
+            || variant == "g9n9n_short_26_7"
+            || variant == "g9n9n_short_26_0" {
+            return true
+        }
+        if remoteHIDVersion == 0x011B {
+            return true
+        }
+        return false
+    }
+
+    private func applyRemoteMetadata(from message: [String: Any]) {
+        if let rawUUID = (message["peripheralUuid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsedUUID = UUID(uuidString: rawUUID) {
+            if connectedPeripheralUUID != parsedUUID {
+                nativeSingleKeyHIDConfirmed = false
+                connectedPeripheralUUID = parsedUUID
+            }
+        }
+        if let name = Self.nonEmptyString(message["name"]) ?? Self.nonEmptyString(message["product"]) {
+            remoteProductName = name
+        }
+        if let family = Self.nonEmptyString(message["modelFamily"]) {
+            remoteModelFamily = family
+        }
+        if let variant = Self.nonEmptyString(message["variant"]) {
+            remoteVariant = variant
+        }
+        if let manufacturer = Self.nonEmptyString(message["manufacturer"]) {
+            remoteManufacturer = manufacturer
+        }
+        if let modelNumber = Self.nonEmptyString(message["modelNumber"]) {
+            remoteModelNumber = modelNumber
+        }
+        if let firmware = Self.nonEmptyString(message["firmwareRevision"]) {
+            remoteFirmwareRevision = firmware
+        }
+        if let hardware = Self.nonEmptyString(message["hardwareRevision"]) {
+            remoteHardwareRevision = hardware
+        }
+        if let vendorID = Self.integerValue(message["vendorId"]) {
+            remoteVendorID = vendorID
+        }
+        if let productID = Self.integerValue(message["productId"]) {
+            remoteProductID = productID
+        }
+        if let hidVersion = Self.integerValue(message["hidVersion"]) ?? Self.integerValue(message["versionNumber"]) {
+            remoteHIDVersion = hidVersion
+        }
+        if let requires = message["requiresBtleLogRecovery"] as? Bool {
+            remoteRequiresBtleLogRecovery = requires
+        } else if let number = message["requiresBtleLogRecovery"] as? NSNumber {
+            remoteRequiresBtleLogRecovery = number.boolValue
+        } else if let variant = remoteVariant?.lowercased(),
+                  variant == "g9n9n_jieli_011b"
+                    || variant == "g9n9n_short_26_7"
+                    || variant == "g9n9n_short_26_0" {
+            remoteRequiresBtleLogRecovery = true
+        }
+        syncActiveMappingProfileIfNeeded()
+    }
+
+    private func clearRemoteMetadata(keepPeripheralUUID: Bool) {
+        if !keepPeripheralUUID {
+            connectedPeripheralUUID = nil
+        }
+        remoteModelFamily = nil
+        remoteVariant = nil
+        remoteManufacturer = nil
+        remoteModelNumber = nil
+        remoteFirmwareRevision = nil
+        remoteHardwareRevision = nil
+        remoteHIDVersion = nil
+        remoteVendorID = nil
+        remoteProductID = nil
+        remoteProductName = nil
+        remoteRequiresBtleLogRecovery = false
+        nativeSingleKeyHIDConfirmed = false
+        syncActiveMappingProfileIfNeeded()
+    }
+
+    private func syncActiveMappingProfileIfNeeded() {
+        let targetProfile = activeMappingProfile
+        guard targetProfile != loadedMappingProfile else { return }
+        loadedMappingProfile = targetProfile
+        let reloaded = mappingStore.load(profile: targetProfile)
+        mappings = reloaded
+        buttonDispatcher.mappings = reloaded
+        syncVoiceKeyHelperGate()
+    }
+
+    private func syncVoiceKeyHelperGate() {
+        guard isSessionActive || customCommandSender != nil else { return }
+        try? sendHelperCommand([
+            "type": "set_voice_key_enabled",
+            "enabled": isPhysicalVoiceKeyMappedToVoice
+        ])
+    }
+
+    private static func nonEmptyString(_ value: Any?) -> String? {
+        guard let str = value as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func integerValue(_ value: Any?) -> Int? {
+        if let intVal = value as? Int {
+            return intVal
+        }
+        if let num = value as? NSNumber {
+            return num.intValue
+        }
+        return nil
+    }
+
+    private static func parseButtonEventSource(_ raw: Any?) -> ButtonEventSource {
+        switch raw as? String {
+        case "btle_log":
+            return .btleLog
+        case "atvv":
+            return .atvv
+        default:
+            return .hid
+        }
+    }
+
+    func handleButtonDown(_ buttonID: String, source: ButtonEventSource) {
+        let upper = buttonID.uppercased()
+        guard !upper.isEmpty else { return }
+
+        if source == .hid && upper != "09" && !isKnownShortReportBatch {
+            if !nativeSingleKeyHIDConfirmed {
+                nativeSingleKeyHIDConfirmed = true
+                reconcileBtleLogRecovery()
+            }
+        }
+
+        let now = clock()
+        let key = ButtonDedupKey(buttonID: upper, isDown: true)
+        if let previous = recentButtonEvents[key],
+           previous.source != source,
+           (now - previous.timestamp) < Self.crossSourceDedupWindowSeconds {
+            return
+        }
+        recentButtonEvents[key] = RecentButtonEvent(source: source, timestamp: now)
+
+        if source == .btleLog && !voiceChannelReady && isSessionActive {
+            try? sendHelperCommand(["type": "scan_remote", "duration": 20])
+        }
+
+        lastPressedButtonID = upper
+        if upper == "09", isPhysicalVoiceKeyMappedToVoice {
+            if voiceChannelReady {
+                coldStartAutoTriggeredAt = nil
+            } else {
+                armColdStartVoiceWake()
+            }
+        }
+        buttonDispatcher.down(upper)
+    }
+
+    func handleButtonUp(_ buttonID: String, source: ButtonEventSource) {
+        let upper = buttonID.uppercased()
+        guard !upper.isEmpty else { return }
+
+        let now = clock()
+        let key = ButtonDedupKey(buttonID: upper, isDown: false)
+        if let previous = recentButtonEvents[key],
+           previous.source != source,
+           (now - previous.timestamp) < Self.crossSourceDedupWindowSeconds {
+            return
+        }
+        recentButtonEvents[key] = RecentButtonEvent(source: source, timestamp: now)
+
+        if lastPressedButtonID == upper {
+            lastPressedButtonID = nil
+        }
+        if upper == "09", isPhysicalVoiceKeyMappedToVoice, coldStartVoiceButtonHeld {
+            coldStartVoiceButtonHeld = false
+            if !pendingColdStartVoiceWake && isVoiceActive() {
+                voice.release(.remote)
+                syncVoicePhase()
+            }
+        }
+        buttonDispatcher.up(upper)
+    }
+
     func applyMappings(_ newMappings: ButtonMappings) throws {
-        try mappingStore.save(newMappings)
+        let profile = activeMappingProfile
+        try mappingStore.save(newMappings, profile: profile)
+        loadedMappingProfile = profile
         mappings = newMappings
         buttonDispatcher.mappings = newMappings
+        syncVoiceKeyHelperGate()
     }
 
     func pickSnapNoteShortcut(currentEncoded: String? = nil) -> String? {
         guard canCaptureShortcut else {
-            statusText = "收音中，无法修改"
+            statusText = L10n.t("收音中，无法修改", "Cannot edit while recording")
             return nil
         }
         let source = currentEncoded ?? UserDefaults.standard.string(forKey: snapShortcutKey)
         let previous = source.flatMap(ShortcutDefinition.init(encoded:))
         guard let selected = promptShortcutSafely(previous: previous, globalWake: false),
               SnapNoteCoordinator.validShortcut(selected.encoded) else {
-            statusText = "新建快捷键需包含修饰键"
+            statusText = L10n.t("新建快捷键需包含修饰键", "Shortcut must include a modifier key")
             return nil
         }
         return selected.encoded
@@ -1557,7 +2388,7 @@ final class AppModel: ObservableObject {
 
     func selectQuickNoteProvider(_ provider: QuickNoteProvider) {
         guard canCaptureShortcut else {
-            statusText = "收音中，无法修改"
+            statusText = L10n.t("收音中，无法修改", "Cannot edit while recording")
             return
         }
         guard quickNoteProvider != provider else { return }
@@ -1575,12 +2406,12 @@ final class AppModel: ObservableObject {
         mcpPort: String? = nil
     ) -> Bool {
         guard canCaptureShortcut else {
-            statusText = "收音中，无法修改"
+            statusText = L10n.t("收音中，无法修改", "Cannot edit while recording")
             return false
         }
         let resolvedTag = tagName.trimmingCharacters(in: .whitespaces)
         guard SnapNoteCoordinator.validTagName(resolvedTag) else {
-            statusText = "标签需为 1–20 字单行文字"
+            statusText = L10n.t("标签需为 1–20 字单行文字", "Tag must be 1–20 single-line characters")
             return false
         }
 
@@ -1590,19 +2421,19 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(resolvedTag, forKey: snapTagKey)
             quickNoteProvider = provider
             snapNoteTagName = resolvedTag
-            statusText = "已保存"
+            statusText = L10n.t("已保存", "Saved")
             return true
 
         case .snapNote:
             let portCandidate = (mcpPort ?? snapNoteMCPPort).trimmingCharacters(in: .whitespacesAndNewlines)
             guard let parsedPort = Int(portCandidate), (1...65535).contains(parsedPort) else {
-                statusText = "端口号无效（需为 1–65535）"
+                statusText = L10n.t("端口号无效（需为 1–65535）", "Invalid port number (must be 1–65535)")
                 return false
             }
             let rawEndpoint = mcpEndpoint ?? snapNoteMCPEndpoint
             let endpointWithPort = Self.applyingPort(String(parsedPort), to: rawEndpoint) ?? rawEndpoint
             guard let normalized = Self.normalizeMCPEndpoint(endpointWithPort, fallbackPort: parsedPort) else {
-                statusText = "MCP 地址无效，请检查格式"
+                statusText = L10n.t("MCP 地址无效，请检查格式", "Invalid MCP URL format")
                 return false
             }
             do {
@@ -1612,7 +2443,7 @@ final class AppModel: ObservableObject {
                 }
                 guard let encoded = shortcutEncoded,
                       SnapNoteCoordinator.validShortcut(encoded) else {
-                    statusText = "新建快捷键需包含修饰键"
+                    statusText = L10n.t("新建快捷键需包含修饰键", "Shortcut must include a modifier key")
                     return false
                 }
                 UserDefaults.standard.set(provider.rawValue, forKey: quickNoteProviderKey)
@@ -1625,10 +2456,10 @@ final class AppModel: ObservableObject {
                 snapNoteTagName = resolvedTag
                 snapNoteMCPEndpoint = normalized.endpoint
                 snapNoteMCPPort = String(normalized.port)
-                statusText = "已保存"
+                statusText = L10n.t("已保存", "Saved")
                 return true
             } catch {
-                statusText = "Token 保存失败：\(error.localizedDescription)"
+                statusText = L10n.f("Token 保存失败：%@", "Failed to save token: %@", error.localizedDescription)
                 return false
             }
         }
@@ -1654,14 +2485,14 @@ final class AppModel: ObservableObject {
         let rawTag = UserDefaults.standard.string(forKey: snapTagKey) ?? snapNoteTagName
         let tagName = SnapNoteCoordinator.validTagName(rawTag)
             ? rawTag.trimmingCharacters(in: .whitespaces)
-            : SnapNoteCoordinator.defaultTagName
+            : Self.defaultQuickNoteTagName
 
         if quickNoteProvider == .appleNotes {
-            guard snapTask == nil else { statusText = "正在新建备忘录…"; return }
-            guard isSessionActive else { statusText = "未连接遥控器"; return }
-            guard case .idle = voice.phase else { statusText = "收音中，无法操作"; return }
+            guard snapTask == nil else { statusText = L10n.t("正在新建备忘录…", "Creating Apple Note…"); return }
+            guard isSessionActive else { statusText = L10n.t("未连接遥控器", "Remote not connected"); return }
+            guard case .idle = voice.phase else { statusText = L10n.t("收音中，无法操作", "Unavailable while recording"); return }
             do {
-                statusText = "正在新建备忘录…"
+                statusText = L10n.t("正在新建备忘录…", "Creating Apple Note…")
                 try bridge.send([
                     "type": "post_key",
                     "target": "appleNotesNewNote",
@@ -1669,43 +2500,43 @@ final class AppModel: ObservableObject {
                     "tag": tagName
                 ])
             } catch {
-                statusText = "新建备忘录失败：\(error.localizedDescription)"
+                statusText = L10n.f("新建备忘录失败：%@", "Failed to create Apple Note: %@", error.localizedDescription)
             }
             return
         }
 
-        guard snapTask == nil else { statusText = "正在创建闪念笔记…"; return }
-        guard let adapter = snapAdapter else { statusText = "未连接遥控器"; return }
-        guard case .idle = voice.phase else { statusText = "收音中，无法操作"; return }
+        guard snapTask == nil else { statusText = L10n.t("正在创建闪念笔记…", "Creating SnapNote…"); return }
+        guard let adapter = snapAdapter else { statusText = L10n.t("未连接遥控器", "Remote not connected"); return }
+        guard case .idle = voice.phase else { statusText = L10n.t("收音中，无法操作", "Unavailable while recording"); return }
         guard let shortcut = UserDefaults.standard.string(forKey: snapShortcutKey) else {
-            statusText = "未设置闪念笔记快捷键"
+            statusText = L10n.t("未设置闪念笔记快捷键", "SnapNote shortcut not configured")
             return
         }
         let endpointURL = Self.normalizeMCPEndpoint(snapNoteMCPEndpoint)?.url ?? SnapNoteLocalTransport.endpoint
         do {
             guard let token = try snapTokenStore.load() else {
-                statusText = "未配置闪念笔记 Token"
+                statusText = L10n.t("未配置闪念笔记 Token", "SnapNote token not configured")
                 return
             }
             let client = try SnapNoteMCPClient(token: token, endpoint: endpointURL)
             let coordinator = SnapNoteCoordinator(client: client, native: adapter, isRecording: { [weak self] in
                 await self?.isVoiceActive() ?? true
             })
-            statusText = "正在新建闪念笔记…"
+            statusText = L10n.t("正在新建闪念笔记…", "Creating SnapNote…")
             snapTask = Task { @MainActor [weak self] in
                 let result = await coordinator.createAndTag(shortcut: shortcut, tagName: tagName)
                 guard let self else { return }
                 self.snapTask = nil
                 if result.succeeded {
-                    self.statusText = "已创建闪念笔记"
+                    self.statusText = L10n.t("已创建闪念笔记", "SnapNote created")
                 } else if result.noteMayExist {
-                    self.statusText = "操作未完成，笔记可能已创建"
+                    self.statusText = L10n.t("操作未完成，笔记可能已创建", "Action incomplete — note may have been created")
                 } else {
-                    self.statusText = "闪念操作未完成：\(String(describing: result.error))"
+                    self.statusText = L10n.f("闪念操作未完成：%@", "SnapNote action failed: %@", String(describing: result.error))
                 }
             }
         } catch {
-            statusText = "闪念笔记配置不可用。"
+            statusText = L10n.t("闪念笔记配置不可用。", "SnapNote configuration unavailable.")
         }
     }
 
@@ -1714,7 +2545,40 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    private func cancelDelayedPreWake() {
+        delayedPreWakeWork?.cancel()
+        delayedPreWakeWork = nil
+        awaitingDelayedVoiceButtonOutcome = false
+    }
+
+    func triggerMappedVoiceToggle() {
+        guard snapTask == nil else {
+            statusText = L10n.t("正在创建闪念笔记，稍后再试", "Creating quick note, please wait")
+            return
+        }
+        if !voiceChannelReady {
+            armColdStartVoiceWake(buttonHeld: false)
+            if isSessionActive {
+                try? sendHelperCommand(["type": "scan_remote", "duration": 15])
+            }
+            return
+        }
+        cancelColdStartVoiceWake()
+        let startingNewSession = !isVoiceActive()
+        if startingNewSession {
+            cancelDelayedPreWake()
+            refreshAutoShortcutModeBeforeVoiceStart()
+        }
+        voice.press(.remote)
+        voice.releaseShortTap(.remote)
+        if startingNewSession, case .starting = voice.phase {
+            pendingMappedVoiceToggleEarlyStart = true
+        }
+        syncVoicePhase()
+    }
+
     private func cancelVoiceFromRemote() {
+        cancelDelayedPreWake()
         let wasColdStartPending = pendingColdStartVoiceWake
         if wasColdStartPending {
             cancelColdStartVoiceWake(disableEscapeCancel: true)
@@ -1729,22 +2593,25 @@ final class AppModel: ObservableObject {
             voice.cancelWithoutSubmitting()
             syncVoicePhase()
         }
+        pendingDelayedStartSound = false
         guard wasColdStartPending || wasVoiceActive || wasInputAppCapturing else {
-            statusText = "未在收音"
+            statusText = L10n.t("未在收音", "Not recording")
             return
         }
         if wasVoiceActive || wasInputAppCapturing {
             try? sendHelperCommand(["type": "post_key", "target": "escape"])
             scheduleCancelVerificationIfNeeded()
         }
-        statusText = "已取消收音"
+        statusText = L10n.t("已取消收音", "Recording cancelled")
         syncVoicePhase()
     }
 
     private func scheduleCancelVerificationIfNeeded() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, !self.isVoiceActive() else { return }
-            if self.isTargetInputAppCapturing() == true {
+            if self.effectiveShortcutDeliveryMode == .hold {
+                self.releaseHeldInputShortcut()
+            } else if self.isTargetInputAppCapturing() == true {
                 try? self.sendInputShortcut()
             }
         }
@@ -1758,11 +2625,28 @@ final class AppModel: ObservableObject {
                   let pcm = Data(base64Encoded: encoded),
                   !pcm.isEmpty else { return }
             let accepted = audioRouter.receiveRemotePCM(pcm)
-            if accepted, case .starting = voice.phase {
-                voice.audioStarted()
-                recordingFrames = max(recordingFrames, 1)
-                startInputAppWatchdog()
-                syncVoicePhase()
+            if accepted {
+                cancelDelayedPreWake()
+                if case .starting = voice.phase {
+                    if autoRefreshDevices {
+                        audioRouter.holdRemotePlayback(for: 0.09)
+                    }
+                    pendingDelayedStartSound = false
+                    voice.audioStarted()
+                    recordingFrames = max(recordingFrames, 1)
+                    startInputAppWatchdog()
+                    syncVoicePhase()
+                } else if case .recording = voice.phase, recordingFrames == 0 {
+                    recordingFrames = 1
+                    statusText = L10n.t("收音中", "Recording")
+                    if pendingDelayedStartSound {
+                        pendingDelayedStartSound = false
+                        if playRecordingSounds {
+                            SoundCuePlayer.shared.play(.start, theme: recordingSoundTheme)
+                        }
+                    }
+                    startInputAppWatchdog()
+                }
             }
             return
         }
@@ -1778,7 +2662,7 @@ final class AppModel: ObservableObject {
         let nextKeyboardStatusText: String
         if keyboardSettings.wakeDefinition() == nil {
             nextKeyboardState = .disabled
-            nextKeyboardStatusText = "未启用"
+            nextKeyboardStatusText = L10n.t("未启用", "Disabled")
         } else {
             nextKeyboardState = keyboardStatus.state
             nextKeyboardStatusText = keyboardStatus.text
@@ -1790,16 +2674,26 @@ final class AppModel: ObservableObject {
             keyboardStatusText = nextKeyboardStatusText
         }
         switch messageType {
+        case "ble_connected":
+            bleConnected = true
+            applyRemoteMetadata(from: message)
+            reconcileBtleLogRecovery()
+        case "device_info":
+            applyRemoteMetadata(from: message)
+            reconcileBtleLogRecovery()
         case "device_ready":
+            bleConnected = true
+            applyRemoteMetadata(from: message)
             voice.setReady(true)
             voiceChannelReady = true
+            syncVoiceKeyHelperGate()
             isRemoteInStandby = false
             requiredPermission = nil
             if hidConnected {
                 markRemoteEverConnected()
-                statusText = "已连接"
+                statusText = L10n.t("已连接", "Connected")
             } else {
-                statusText = "语音通道已就绪，等待按键通道…"
+                statusText = L10n.t("语音通道已就绪，等待按键通道…", "Voice channel ready, waiting for buttons…")
             }
             if pendingColdStartVoiceWake {
                 let stillHeld = coldStartVoiceButtonHeld
@@ -1807,6 +2701,8 @@ final class AppModel: ObservableObject {
                 coldStartWakeTimeoutWork = nil
                 pendingColdStartVoiceWake = false
                 if !isVoiceActive() && snapTask == nil {
+                    cancelDelayedPreWake()
+                    refreshAutoShortcutModeBeforeVoiceStart()
                     coldStartAutoTriggeredAt = ProcessInfo.processInfo.systemUptime
                     voice.press(.remote)
                     if !stillHeld {
@@ -1819,20 +2715,22 @@ final class AppModel: ObservableObject {
                     }
                 }
             }
+            reconcileBtleLogRecovery()
             syncVoicePhase()
         case "hid_listening":
             if requiredPermission == "input-monitoring" {
                 requiredPermission = nil
                 if hidConnected && voiceChannelReady {
-                    statusText = "已连接"
+                    statusText = L10n.t("已连接", "Connected")
                 } else if hidConnected {
-                    statusText = "已检测到遥控器按键，正在连接语音通道…"
+                    statusText = L10n.t("已检测到遥控器按键，正在连接语音通道…", "Remote buttons detected, connecting voice channel…")
                 } else {
-                    statusText = "输入监控权限已就绪"
+                    statusText = L10n.t("输入监控权限已就绪", "Input Monitoring permission ready")
                 }
                 syncVoicePhase()
             }
         case "hid_connected":
+            applyRemoteMetadata(from: message)
             hidConnected = true
             isRemoteInStandby = false
             if requiredPermission == "input-monitoring" {
@@ -1840,35 +2738,38 @@ final class AppModel: ObservableObject {
             }
             markRemoteEverConnected()
             if voiceChannelReady {
-                statusText = "已连接"
+                statusText = L10n.t("已连接", "Connected")
             } else if pendingColdStartVoiceWake {
-                statusText = "正在唤醒遥控器收音…"
+                statusText = L10n.t("正在唤醒遥控器收音…", "Waking remote microphone…")
             } else {
-                statusText = "已检测到遥控器按键，正在连接语音通道…"
+                statusText = L10n.t("已检测到遥控器按键，正在连接语音通道…", "Remote buttons detected, connecting voice channel…")
             }
+            reconcileBtleLogRecovery()
             syncVoicePhase()
         case "keyboard_trigger_ready":
             if requiredPermission == "accessibility" {
                 requiredPermission = nil
                 if hidConnected && voiceChannelReady {
-                    statusText = "已连接"
+                    statusText = L10n.t("已连接", "Connected")
                 } else if hidConnected {
-                    statusText = "已检测到遥控器按键，正在连接语音通道…"
+                    statusText = L10n.t("已检测到遥控器按键，正在连接语音通道…", "Remote buttons detected, connecting voice channel…")
                 } else if isRemoteInStandby {
-                    statusText = hasEverConnectedRemote ? "遥控器离线（使用备用麦克风）" : "未发现遥控器"
+                    statusText = hasEverConnectedRemote
+                        ? L10n.t("遥控器离线（使用备用麦克风）", "Remote offline (using backup mic)")
+                        : L10n.t("未发现遥控器", "No remote found")
                 } else {
-                    statusText = "\(Self.accessibilityPermissionName)权限已就绪"
+                    statusText = L10n.f("%@权限已就绪", "%@ permission ready", Self.accessibilityPermissionName)
                 }
                 syncVoicePhase()
             }
         case "scanning":
             isRemoteInStandby = false
             if pendingColdStartVoiceWake && !voiceChannelReady {
-                statusText = "正在唤醒遥控器收音…"
+                statusText = L10n.t("正在唤醒遥控器收音…", "Waking remote microphone…")
             } else if !hidConnected {
-                statusText = "等待系统蓝牙连接遥控器…"
+                statusText = L10n.t("等待系统蓝牙连接遥控器…", "Waiting for Bluetooth remote…")
             } else if !voiceChannelReady {
-                statusText = "已检测到遥控器按键，正在连接语音通道…"
+                statusText = L10n.t("已检测到遥控器按键，正在连接语音通道…", "Remote buttons detected, connecting voice channel…")
             }
             if !(voiceChannelReady && hidConnected) {
                 connectionPhase = hidConnected ? .keysConnected : .connecting
@@ -1876,7 +2777,9 @@ final class AppModel: ObservableObject {
         case "remote_standby":
             if !(voiceChannelReady && hidConnected) && !pendingColdStartVoiceWake {
                 isRemoteInStandby = true
-                statusText = hasEverConnectedRemote ? "遥控器离线（使用备用麦克风）" : "未发现遥控器"
+                statusText = hasEverConnectedRemote
+                    ? L10n.t("遥控器离线（使用备用麦克风）", "Remote offline (using backup mic)")
+                    : L10n.t("未发现遥控器", "No remote found")
                 connectionPhase = .standby
             }
         case "battery_level":
@@ -1884,23 +2787,42 @@ final class AppModel: ObservableObject {
                 remoteBatteryLevel = min(100, max(0, level))
             }
         case "ble_disconnected":
+            cancelDelayedPreWake()
+            bleConnected = false
+            connectedPeripheralUUID = nil
             voice.setReady(false)
             voiceChannelReady = false
             remoteBatteryLevel = nil
+            if !hidConnected {
+                clearRemoteMetadata(keepPeripheralUUID: false)
+            }
+            reconcileBtleLogRecovery()
             if pendingColdStartVoiceWake {
-                statusText = "正在唤醒遥控器收音…"
+                statusText = L10n.t("正在唤醒遥控器收音…", "Waking remote microphone…")
             } else {
-                statusText = hidConnected ? "语音通道已断开，正在重连…" : "蓝牙已断开"
+                statusText = hidConnected
+                    ? L10n.t("语音通道已断开，正在重连…", "Voice channel disconnected, reconnecting…")
+                    : L10n.t("蓝牙已断开", "Bluetooth disconnected")
             }
             syncVoicePhase()
         case "bluetooth_off":
+            cancelDelayedPreWake()
+            bleConnected = false
+            connectedPeripheralUUID = nil
             cancelColdStartVoiceWake(disableEscapeCancel: true)
             voice.setReady(false)
             voiceChannelReady = false
             remoteBatteryLevel = nil
-            statusText = hidConnected ? "语音通道已断开，正在重连…" : "蓝牙已断开"
+            if !hidConnected {
+                clearRemoteMetadata(keepPeripheralUUID: false)
+            }
+            reconcileBtleLogRecovery()
+            statusText = hidConnected
+                ? L10n.t("语音通道已断开，正在重连…", "Voice channel disconnected, reconnecting…")
+                : L10n.t("蓝牙已断开", "Bluetooth disconnected")
             syncVoicePhase()
         case "hid_disconnected":
+            cancelDelayedPreWake()
             buttonDispatcher.deviceDisconnected()
             cancelColdStartVoiceWake(disableEscapeCancel: true)
             hidConnected = false
@@ -1908,45 +2830,40 @@ final class AppModel: ObservableObject {
             voiceChannelReady = false
             remoteBatteryLevel = nil
             lastPressedButtonID = nil
-            statusText = "遥控器已断开"
+            clearRemoteMetadata(keepPeripheralUUID: bleConnected)
+            recentButtonEvents.removeAll()
+            reconcileBtleLogRecovery()
+            statusText = L10n.t("遥控器已断开", "Remote disconnected")
             syncVoicePhase()
         case "button_down":
             if let id = message["buttonId"] as? String {
-                let upper = id.uppercased()
-                lastPressedButtonID = upper
-                if upper == "09" {
-                    if voiceChannelReady {
-                        coldStartAutoTriggeredAt = nil
-                    } else {
-                        armColdStartVoiceWake()
-                    }
-                }
-                buttonDispatcher.down(upper)
+                let source = Self.parseButtonEventSource(message["source"])
+                handleButtonDown(id, source: source)
             }
         case "button_up":
             if let id = message["buttonId"] as? String {
-                let upper = id.uppercased()
-                if lastPressedButtonID == upper { lastPressedButtonID = nil }
-                if upper == "09", coldStartVoiceButtonHeld {
-                    coldStartVoiceButtonHeld = false
-                    if !pendingColdStartVoiceWake && isVoiceActive() {
-                        voice.release(.remote)
-                        syncVoicePhase()
-                    }
-                }
-                buttonDispatcher.up(upper)
+                let source = Self.parseButtonEventSource(message["source"])
+                handleButtonUp(id, source: source)
             }
         case "app_switcher_state":
             buttonDispatcher.switcherActive = message["active"] as? Bool == true
         case "action_done":
             if let msg = message["message"] as? String, !msg.isEmpty {
-                statusText = msg
+                statusText = Self.localizedHelperMessage(msg, isError: false)
             }
         case "action_error":
-            statusText = message["message"] as? String ?? "按键动作失败。"
+            if let msg = message["message"] as? String, !msg.isEmpty {
+                statusText = Self.localizedHelperMessage(msg, isError: true)
+            } else {
+                statusText = L10n.t("按键动作失败。", "Button action failed.")
+            }
         case "voice_press":
+            if !isPhysicalVoiceKeyMappedToVoice {
+                handleButtonDown("09", source: .atvv)
+                return
+            }
             guard snapTask == nil else {
-                statusText = "正在创建闪念笔记，稍后再试"
+                statusText = L10n.t("正在创建闪念笔记，稍后再试", "Creating quick note, please wait")
                 return
             }
             if !voiceChannelReady {
@@ -1961,22 +2878,42 @@ final class AppModel: ObservableObject {
                 }
             }
             cancelColdStartVoiceWake()
+            if case .idle = voice.phase {
+                cancelDelayedPreWake()
+                refreshAutoShortcutModeBeforeVoiceStart()
+                if (message["reason"] as? NSNumber)?.intValue == 3 {
+                    awaitingDelayedVoiceButtonOutcome = true
+                }
+            } else {
+                cancelDelayedPreWake()
+            }
             voice.press(.remote)
             syncVoicePhase()
         case "voice_release":
+            if !isPhysicalVoiceKeyMappedToVoice && !coldStartVoiceButtonHeld {
+                handleButtonUp("09", source: .atvv)
+                return
+            }
             coldStartVoiceButtonHeld = false
             if ignoringColdStartEchoRelease {
                 ignoringColdStartEchoRelease = false
                 return
             }
-            voice.release(.remote)
+            if message["shortTap"] as? Bool == true {
+                voice.releaseShortTap(.remote)
+            } else {
+                voice.release(.remote)
+            }
             syncVoicePhase()
         case "keyboard_trigger_down":
             guard snapTask == nil else {
-                statusText = "正在创建闪念笔记，稍后再试"
+                statusText = L10n.t("正在创建闪念笔记，稍后再试", "Creating quick note, please wait")
                 return
             }
             cancelColdStartVoiceWake(disableEscapeCancel: true)
+            if case .idle = voice.phase {
+                refreshAutoShortcutModeBeforeVoiceStart()
+            }
             voice.press(.keyboard)
             syncVoicePhase()
         case "keyboard_trigger_up":
@@ -1987,9 +2924,10 @@ final class AppModel: ObservableObject {
             }
             syncVoicePhase()
         case "keyboard_cancel_session":
+            cancelDelayedPreWake()
             if pendingColdStartVoiceWake && !isVoiceActive() {
                 cancelColdStartVoiceWake(disableEscapeCancel: true)
-                statusText = "已取消收音"
+                statusText = L10n.t("已取消收音", "Recording cancelled")
                 syncVoicePhase()
                 return
             }
@@ -1998,30 +2936,69 @@ final class AppModel: ObservableObject {
             syncVoicePhase()
             scheduleCancelVerificationIfNeeded()
         case "capture_probe_started":
-            statusText = "正在启动收音…"
+            statusText = L10n.t("正在启动收音…", "Starting recording…")
         case "capture_probe_timeout":
-            statusText = "收音未启动"
+            statusText = L10n.t("收音未启动", "Recording did not start")
             syncVoicePhase()
         case "audio_start":
+            let isDelayedRemote = (message["delayedHostOpen"] as? Bool == true) || isDelayedHostOpenRemote
+            let reason = (message["reason"] as? NSNumber)?.intValue
+            let shouldPreWakeNow =
+                pendingMappedVoiceToggleEarlyStart ||
+                (isDelayedRemote && reason == 0 && !awaitingDelayedVoiceButtonOutcome && delayedPreWakeWork == nil)
+            pendingMappedVoiceToggleEarlyStart = false
             if case .starting = voice.phase {
                 recordingFrames = 0
-                statusText = "正在启动收音…"
+                if shouldPreWakeNow {
+                    pendingDelayedStartSound = isDelayedRemote
+                    voice.audioStarted()
+                    statusText = L10n.t("正在启动收音…", "Starting recording…")
+                    startInputAppWatchdog()
+                } else {
+                    statusText = isDelayedRemote
+                        ? L10n.t("正在唤醒遥控器麦克风…", "Waking remote microphone…")
+                        : L10n.t("正在启动收音…", "Starting recording…")
+                }
             }
             syncVoicePhase()
+        case "audio_stop_ignored_stale_button_timeout":
+            awaitingDelayedVoiceButtonOutcome = false
+            delayedPreWakeWork?.cancel()
+            delayedPreWakeWork = nil
+            guard case .starting = voice.phase else { break }
+            let firePreWake: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.delayedPreWakeWork = nil
+                guard case .starting = self.voice.phase else { return }
+                self.pendingDelayedStartSound = true
+                self.voice.audioStarted()
+                self.statusText = L10n.t("正在启动收音…", "Starting recording…")
+                self.startInputAppWatchdog()
+                self.syncVoicePhase()
+            }
+            if delayedPreWakeDelay <= 0 {
+                firePreWake()
+            } else {
+                let work = DispatchWorkItem(block: firePreWake)
+                delayedPreWakeWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delayedPreWakeDelay, execute: work)
+            }
         case "audio_reopen_requested":
-            statusText = "正在恢复收音…"
+            statusText = L10n.t("正在恢复收音…", "Resuming recording…")
         case "audio_stream_progress":
             if case .recording = voice.phase, let frames = message["frames"] as? Int {
                 recordingFrames = frames
-                statusText = "收音中（\(frames) 帧）"
+                statusText = L10n.f("收音中（%d 帧）", "Recording (%d frames)", frames)
                 startInputAppWatchdog()
             }
             syncVoicePhase()
         case "mic_open_error":
+            pendingMappedVoiceToggleEarlyStart = false
+            cancelDelayedPreWake()
             if let code = message["code"] as? NSNumber {
-                voice.audioFailed("麦克风开启失败（\(code.uint64Value)）")
+                voice.audioFailed(L10n.f("麦克风开启失败（%llu）", "Failed to open microphone (%llu)", code.uint64Value))
             } else {
-                voice.audioFailed("麦克风开启失败")
+                voice.audioFailed(L10n.t("麦克风开启失败", "Failed to open microphone"))
             }
             syncVoicePhase()
         case "permission_required":
@@ -2032,24 +3009,23 @@ final class AppModel: ObservableObject {
                 voiceChannelReady = false
             }
             requiredPermission = perm
-            switch perm {
-            case "accessibility":
-                statusText = "需要\(Self.accessibilityPermissionName)权限"
-            case "input-monitoring":
-                statusText = "需要输入监控权限"
-            case "bluetooth":
-                statusText = "需要蓝牙权限"
-            default:
-                statusText = "需要系统权限"
-            }
+            statusText = permissionTitle(for: perm)
             connectionPhase = .permissionRequired(perm)
         case "device_error", "device_not_found":
             voice.setReady(false)
             voiceChannelReady = false
-            let errMsg = message["message"] as? String ?? "遥控器暂不可用"
+            let errMsg: String
+            if let raw = message["message"] as? String, !raw.isEmpty {
+                errMsg = Self.localizedHelperMessage(raw, isError: true)
+            } else {
+                errMsg = L10n.t("遥控器暂不可用", "Remote temporarily unavailable")
+            }
             statusText = errMsg
             connectionPhase = .error(errMsg)
         case "helper_process_exited":
+            pendingMappedVoiceToggleEarlyStart = false
+            cancelDelayedPreWake()
+            pendingDelayedStartSound = false
             stopInputAppWatchdog()
             snapTask?.cancel()
             if let adapter = snapAdapter { Task { await adapter.helperDisconnected() } }
@@ -2058,6 +3034,7 @@ final class AppModel: ObservableObject {
             cancelColdStartVoiceWake(disableEscapeCancel: false)
             voice.cancel()
             voice.setReady(false)
+            releaseHeldInputShortcut()
             _ = audioRouter.endSession()
             currentAudioSource = nil
             isSessionActive = false
@@ -2068,6 +3045,7 @@ final class AppModel: ObservableObject {
             recordingFrames = 0
             remoteBatteryLevel = nil
             lastPressedButtonID = nil
+            stopBtleLogRecoveryForTeardown()
             if requiredPermission == nil {
                 connectionPhase = .disconnected
             }
@@ -2093,6 +3071,8 @@ final class AppModel: ObservableObject {
                 nextPhase = .connecting
             }
         case .idle:
+            pendingMappedVoiceToggleEarlyStart = false
+            cancelDelayedPreWake()
             nextIsRecording = false
             if recordingFrames != 0 {
                 recordingFrames = 0
@@ -2116,18 +3096,27 @@ final class AppModel: ObservableObject {
         let wasRecording = isRecording
         if isRecording != nextIsRecording {
             isRecording = nextIsRecording
-            if playRecordingSounds {
-                if nextIsRecording {
-                    suppressNextStopSound = false
+            if nextIsRecording {
+                suppressNextStopSound = false
+                if playRecordingSounds && !pendingDelayedStartSound {
                     SoundCuePlayer.shared.play(.start, theme: recordingSoundTheme)
-                } else if wasRecording {
-                    if suppressNextStopSound {
+                }
+            } else if wasRecording {
+                let skippedStartSound = pendingDelayedStartSound
+                pendingDelayedStartSound = false
+                if playRecordingSounds {
+                    if suppressNextStopSound || skippedStartSound {
                         suppressNextStopSound = false
                     } else {
                         SoundCuePlayer.shared.play(.stop, theme: recordingSoundTheme)
                     }
+                } else {
+                    suppressNextStopSound = false
                 }
             }
+        }
+        if !nextIsRecording {
+            pendingDelayedStartSound = false
         }
         if connectionPhase != nextPhase {
             connectionPhase = nextPhase
@@ -2160,7 +3149,7 @@ final class AppModel: ObservableObject {
                     guard self.inputAppInactiveSamples >= 3 else { return }
                     self.voice.cancelWithoutSubmitting()
                     self.stopInputAppWatchdog()
-                    self.statusText = "输入软件已结束，收音已停止"
+                    self.statusText = L10n.t("输入软件已结束，收音已停止", "Dictation app stopped — recording ended")
                     self.syncVoicePhase()
                 }
             }
@@ -2174,8 +3163,100 @@ final class AppModel: ObservableObject {
         inputAppInactiveSamples = 0
     }
 
+    static func localizedDescription(for error: MacMicrophoneError) -> String {
+        switch error {
+        case .permissionDenied:
+            return L10n.t("需要麦克风权限", "Microphone permission required")
+        case .noInputDeviceAvailable:
+            return L10n.t("未找到可用的 Mac 麦克风", "No available Mac microphone found")
+        case .missingOutputDeviceUID:
+            return L10n.t("未选择虚拟麦克风", "No virtual microphone selected")
+        case .alreadyRunning:
+            return L10n.t("麦克风已在收音中", "Microphone is already recording")
+        case let .deviceNotFound(uid):
+            return L10n.f("找不到 Mac 麦克风：%@", "Mac microphone not found: %@", uid)
+        case let .unsupportedInputFormat(detail):
+            return L10n.f("不支持的麦克风格式：%@", "Unsupported microphone format: %@", detail)
+        case let .system(operation, status):
+            return L10n.f("Mac 麦克风启动失败（%@: %d）", "Failed to start Mac microphone (%@: %d)", operation, Int(status))
+        }
+    }
+
+    static func localizedHelperMessage(_ raw: String, isError: Bool) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard L10n.isEnglish else {
+            return trimmed
+        }
+
+        let exactMap: [String: String] = [
+            "此按键没有设置要输入的字符串。": "No text configured for this button.",
+            "字符串最多 128 个字符，且不能包含换行或控制字符。": "Text must be 128 characters or fewer with no line breaks or control characters.",
+            "无法发送输入字符串。": "Failed to type text.",
+            "⌥+L 聚焦只支持 ChatGPT App。": "⌥+L focus is only supported for the ChatGPT app.",
+            "ChatGPT 未切到前台，未发送 ⌥+L。": "ChatGPT did not come to the front; ⌥+L was not sent.",
+            "已向 ChatGPT 发送 ⌥+L。": "Sent ⌥+L to ChatGPT.",
+            "闪念笔记动作缺少请求标识。": "SnapNote action is missing a request ID.",
+            "已有闪念笔记动作正在执行。": "A SnapNote action is already in progress.",
+            "找不到闪念笔记 App。": "SnapNote app not found.",
+            "无法启动闪念笔记 App。": "Failed to launch SnapNote app.",
+            "闪念笔记未完成启动，未发送所设快捷键。": "SnapNote did not finish launching; shortcut was not sent.",
+            "闪念笔记没有保持在前台，插件未继续处理。": "SnapNote lost focus; action stopped.",
+            "无法输入句点，未继续添加标签。": "Failed to type placeholder text; tagging skipped.",
+            "已输入句点；等待本机接口核对新笔记。": "Waiting for SnapNote MCP to verify the new note.",
+            "已有笔记动作正在执行。": "A Quick Note action is already in progress.",
+            "找不到系统备忘录 App。": "Apple Notes app not found.",
+            "无法启动系统备忘录 App。": "Failed to launch Apple Notes.",
+            "备忘录未切到前台，未发送新建快捷键。": "Apple Notes did not come to the front; shortcut was not sent.",
+            "备忘录没有保持在前台，未写入标签。": "Apple Notes lost focus; tag was not added.",
+            "无法在备忘录中输入标签。": "Failed to insert tag in Apple Notes.",
+            "已新建备忘录并添加标签。": "Created Apple Note with tag.",
+            "已有一个文件选择窗口打开。": "A file picker is already open.",
+            "已打开应用并定位输入框。": "Opened app and focused input box.",
+            "已打开应用。": "Opened app.",
+            "已打开应用（授权辅助功能后可自动定位输入框）。": "Opened app (grant \(Self.accessibilityPermissionName) permission to auto-focus input box).",
+            "已定位到输入框。": "Focused input box."
+        ]
+        if let mapped = exactMap[trimmed] {
+            return mapped
+        }
+
+        if trimmed.hasPrefix("找不到应用 "), trimmed.hasSuffix("。请重新选择应用。") {
+            let bundleID = String(trimmed.dropFirst("找不到应用 ".count).dropLast("。请重新选择应用。".count))
+            return "App \(bundleID) not found. Please select the app again."
+        }
+        if trimmed.hasPrefix("打开应用失败：") {
+            let detail = String(trimmed.dropFirst("打开应用失败：".count))
+            return Self.containsCJK(detail) ? "Failed to open app." : "Failed to open app: \(detail)"
+        }
+        if trimmed.hasPrefix("文件不存在或不是文件：") {
+            let name = String(trimmed.dropFirst("文件不存在或不是文件：".count))
+            return "File not found: \(name)"
+        }
+        if trimmed.hasPrefix("无法打开文件：") {
+            let name = String(trimmed.dropFirst("无法打开文件：".count))
+            return "Failed to open file: \(name)"
+        }
+
+        if Self.containsCJK(trimmed) {
+            return isError ? "Button action failed." : "Action completed."
+        }
+        return trimmed
+    }
+
+    private static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+        }
+    }
+
     nonisolated static var accessibilityPermissionName: String {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? "设备控制和数据访问" : "辅助功能"
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+            return L10n.t("设备控制和数据访问", "Device Control and Data Access")
+        }
+        return L10n.t("辅助功能", "Accessibility")
     }
 
     var activePermissionIssue: String? {
@@ -2191,41 +3272,61 @@ final class AppModel: ObservableObject {
     func permissionTitle(for permission: String) -> String {
         switch permission {
         case "accessibility":
-            return "需要\(Self.accessibilityPermissionName)权限"
+            return L10n.f("需要%@权限", "%@ Permission Required", Self.accessibilityPermissionName)
         case "input-monitoring":
-            return "需要输入监控权限"
+            return L10n.t("需要输入监控权限", "Input Monitoring Permission Required")
         case "bluetooth":
-            return "需要蓝牙权限"
+            return L10n.t("需要蓝牙权限", "Bluetooth Permission Required")
         case "microphone":
-            return "需要麦克风权限"
+            return L10n.t("需要麦克风权限", "Microphone Permission Required")
         default:
-            return "需要系统权限"
+            return L10n.t("需要系统权限", "System Permission Required")
         }
     }
 
     func permissionDescription(for permission: String) -> String {
         switch permission {
         case "accessibility":
-            return "在「隐私与安全性 › \(Self.accessibilityPermissionName)」中允许 kkMic Remote Helper（带 Helper 后缀）"
+            return L10n.f(
+                "在「隐私与安全性 › %@」中允许 kkMic Remote Helper（带 Helper 后缀）",
+                "Allow kkMic Remote Helper in Privacy & Security › %@",
+                Self.accessibilityPermissionName
+            )
         case "input-monitoring":
-            return "在「隐私与安全性 › 输入监控」中允许 kkMic Remote Helper"
+            return L10n.t(
+                "在「隐私与安全性 › 输入监控」中允许 kkMic Remote Helper",
+                "Allow kkMic Remote Helper in Privacy & Security › Input Monitoring"
+            )
         case "bluetooth":
-            return "在「隐私与安全性 › 蓝牙」中允许 kkMic Remote Helper"
+            return L10n.t(
+                "在「隐私与安全性 › 蓝牙」中允许 kkMic Remote Helper",
+                "Allow kkMic Remote Helper in Privacy & Security › Bluetooth"
+            )
         case "microphone":
-            return "在「隐私与安全性 › 麦克风」中允许 kkMic"
+            return L10n.t(
+                "在「隐私与安全性 › 麦克风」中允许 kkMic",
+                "Allow kkMic in Privacy & Security › Microphone"
+            )
         default:
-            return "检查「隐私与安全性」权限设置"
+            return L10n.t(
+                "检查「隐私与安全性」权限设置",
+                "Check Privacy & Security permission settings"
+            )
         }
     }
 
     func refreshPermissionStateOnAppActive() {
+        refreshWeTypeDiagnostic()
+        if btleLogRecoveryEnabled {
+            refreshBluetoothLoggingProfileStatus()
+        }
         if !isVirtualMicAvailable && !isDriverInstalling {
             refreshDevices()
         }
         if requiredPermission == "microphone",
            MacMicrophoneSource.systemPermissionStatus() == .authorized {
             requiredPermission = nil
-            statusText = "麦克风权限已就绪"
+            statusText = L10n.t("麦克风权限已就绪", "Microphone permission ready")
             syncVoicePhase()
         }
         guard isSessionActive, !isRecording else { return }
@@ -2264,7 +3365,7 @@ final class AppModel: ObservableObject {
                             if self.requiredPermission == "microphone" {
                                 self.requiredPermission = nil
                             }
-                            self.statusText = "麦克风权限已就绪"
+                            self.statusText = L10n.t("麦克风权限已就绪", "Microphone permission ready")
                             self.syncVoicePhase()
                         } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                             NSWorkspace.shared.open(url)

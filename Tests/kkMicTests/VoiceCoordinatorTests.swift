@@ -314,18 +314,32 @@ extension VoiceCoordinatorTests {
         let output = TestRemoteAudioOutput()
         var recordedCommands: [[String: Any]] = []
         var shortcuts = 0
+        let isolatedDoctor = WeTypeConfigDoctor(
+            settingsDataProvider: { nil },
+            isWeTypeRunning: { false },
+            audioDeviceNameResolver: { _ in nil }
+        )
+        let savedTriggerMode = UserDefaults.standard.string(forKey: AppModel.inputShortcutTriggerModeKey)
+        UserDefaults.standard.set("auto", forKey: AppModel.inputShortcutTriggerModeKey)
         let model = AppModel(
             autoRefreshDevices: false,
             updater: updater,
             audioOutput: output,
             commandSender: { recordedCommands.append($0) },
             shortcutSender: { shortcuts += 1 },
+            heldShortcutPoster: { _, _, _ in },
+            weTypeDoctor: isolatedDoctor,
             targetCapturingCheck: targetCapturing,
             coldStartWakeTimeout: coldStartWakeTimeout
         )
         model.configureForVoiceTesting()
         let cleanup = {
             model.disconnect()
+            if let savedTriggerMode {
+                UserDefaults.standard.set(savedTriggerMode, forKey: AppModel.inputShortcutTriggerModeKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AppModel.inputShortcutTriggerModeKey)
+            }
             defaults.removePersistentDomain(forName: suiteName)
         }
         return (model, output, { recordedCommands }, { shortcuts }, cleanup)
@@ -571,7 +585,7 @@ extension VoiceCoordinatorTests {
         XCTAssertEqual(h.shortcutCount(), 0)
     }
 
-    func testBundleVersionBumpedTo1_1_3Build13InBothInfoPlists() throws {
+    func testBundleVersionBumpedTo1_2_0Build14InBothInfoPlists() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -585,12 +599,12 @@ extension VoiceCoordinatorTests {
         XCTAssertEqual(appPlist?["CFBundleIdentifier"] as? String, "local.kkvoice.app")
         XCTAssertEqual(appPlist?["CFBundleName"] as? String, "kkMic")
         XCTAssertEqual(appPlist?["CFBundleDisplayName"] as? String, "kkMic")
-        XCTAssertEqual(appPlist?["CFBundleShortVersionString"] as? String, "1.1.3")
-        XCTAssertEqual(appPlist?["CFBundleVersion"] as? String, "13")
+        XCTAssertEqual(appPlist?["CFBundleShortVersionString"] as? String, "1.2.0")
+        XCTAssertEqual(appPlist?["CFBundleVersion"] as? String, "14")
         XCTAssertEqual(helperPlist?["CFBundleIdentifier"] as? String, "local.kkvoice.remote-helper")
         XCTAssertEqual(helperPlist?["CFBundleName"] as? String, "kkMic Remote Helper")
-        XCTAssertEqual(helperPlist?["CFBundleShortVersionString"] as? String, "1.1.3")
-        XCTAssertEqual(helperPlist?["CFBundleVersion"] as? String, "13")
+        XCTAssertEqual(helperPlist?["CFBundleShortVersionString"] as? String, "1.2.0")
+        XCTAssertEqual(helperPlist?["CFBundleVersion"] as? String, "14")
     }
 
     func testAccessibilityAndInputMonitoringPermissionRecoveryAndPrompt() {

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
     guard condition() else { fatalError(message) }
@@ -182,3 +183,212 @@ do {
     expect(!ShortcutDefinition(encoded: "shortcut:none:ArrowLeft")!.supportedByLegacyKeyboardTrigger, "helper trigger has narrower key set")
     expect(!ShortcutDefinition(encoded: "shortcut:none:K")!.supportedByLegacyKeyboardTrigger, "plain global letter rejected")
 }
+
+// ShortcutRelay in .hold delivery mode.
+do {
+    expect(ShortcutRelay().deliveryMode == .toggle, "default delivery mode is toggle")
+    let encodedMode = try! JSONEncoder().encode(ShortcutRelay.DeliveryMode.hold)
+    expect(try! JSONDecoder().decode(ShortcutRelay.DeliveryMode.self, from: encodedMode) == .hold, "delivery mode codable roundtrip")
+
+    // Remote press -> audioReady emits .holdDown; .end emits .capture(.end) + .holdUp.
+    var relay = ShortcutRelay(deliveryMode: .hold)
+    let id1 = UUID()
+    expect(relay.handle([.begin(id1)], origin: .remote) == [.capture(.begin(id1))], "hold begin waits for audio")
+    expect(relay.audioReady(id1) == [.holdDown(id1)], "hold audioReady presses down")
+    expect(relay.audioReady(id1).isEmpty, "duplicate hold audioReady ignored")
+    expect(relay.handle([.end(id1)], origin: .remote) == [.capture(.end(id1)), .holdUp(id1)], "hold end releases")
+
+    // cancelAndRelease while active emits .holdUp and removes session.
+    let id2 = UUID()
+    _ = relay.handle([.begin(id2)], origin: .remote)
+    expect(relay.audioReady(id2) == [.holdDown(id2)], "hold active before cancel")
+    expect(relay.cancelAndRelease(id2) == [.holdUp(id2)], "cancelAndRelease releases active hold")
+    expect(relay.cancelAndRelease(id2).isEmpty, "duplicate cancelAndRelease is empty")
+
+    // failed while active emits .holdUp + .synchronizationUncertain; while waiting only .synchronizationUncertain.
+    let id3 = UUID()
+    _ = relay.handle([.begin(id3)], origin: .remote)
+    _ = relay.audioReady(id3)
+    expect(relay.failed(id3) == [.holdUp(id3), .synchronizationUncertain(id3)], "failed active hold releases and warns")
+    let id4 = UUID()
+    _ = relay.handle([.begin(id4)], origin: .remote)
+    expect(relay.failed(id4) == [.synchronizationUncertain(id4)], "failed waiting hold warns without release")
+
+    // keyboardDelivered never emits .holdDown or .holdUp.
+    let id5 = UUID()
+    expect(relay.handle([.begin(id5)], origin: .keyboardDelivered) == [.capture(.begin(id5))], "keyboardDelivered begin")
+    expect(relay.audioReady(id5).isEmpty, "keyboardDelivered skips holdDown")
+    expect(relay.handle([.end(id5)], origin: .keyboardDelivered) == [.capture(.end(id5))], "keyboardDelivered skips holdUp")
+
+    // keyboardDelivered end while still waiting flags synchronizationUncertain.
+    let id6 = UUID()
+    _ = relay.handle([.begin(id6)], origin: .remote)
+    expect(relay.handle([.end(id6)], origin: .keyboardDelivered) == [.capture(.end(id6)), .synchronizationUncertain(id6)], "keyboardDelivered end while waiting uncertain")
+
+    // cancel before audioReady returns [] and late audioReady returns [].
+    let id7 = UUID()
+    _ = relay.handle([.begin(id7)], origin: .remote)
+    expect(relay.cancelAndRelease(id7).isEmpty, "cancel before audioReady emits nothing")
+    expect(relay.audioReady(id7).isEmpty, "late audioReady after cancel emits nothing")
+
+    // cancelled(_:) source compatibility in hold and toggle modes.
+    let id8 = UUID()
+    _ = relay.handle([.begin(id8)], origin: .remote)
+    relay.cancelled(id8)
+    expect(relay.audioReady(id8).isEmpty, "cancelled removes waiting session")
+    var toggleRelay = ShortcutRelay(deliveryMode: .toggle)
+    let id9 = UUID()
+    _ = toggleRelay.handle([.begin(id9)], origin: .remote)
+    _ = toggleRelay.audioReady(id9)
+    expect(toggleRelay.cancelAndRelease(id9).isEmpty, "toggle cancelAndRelease emits nothing")
+}
+print("PASS: shortcut relay hold delivery mode")
+
+// HeldSystemShortcut: LeftCommand, chord, partial failure unwind, idempotent release, deinit auto-release.
+do {
+    struct PostedEvent: Equatable {
+        let keyCode: CGKeyCode
+        let isDown: Bool
+        let flags: CGEventFlags
+    }
+
+    // 1. LeftCommand (0x37, maskCommand | 0x0008 down -> [] up) + no-op repeat press + idempotent release.
+    do {
+        var log: [PostedEvent] = []
+        let held = HeldSystemShortcut { keyCode, isDown, flags in
+            log.append(PostedEvent(keyCode: keyCode, isDown: isDown, flags: flags))
+        }
+        let leftCmd = SystemShortcut(modifiers: [.leftCommand], key: nil)!
+        let expectedCmdFlags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x0008)
+
+        expect(!held.isHeld, "initially not held")
+        held.release()
+        expect(log.isEmpty, "release when idle posts nothing")
+
+        try! held.press(leftCmd)
+        expect(held.isHeld, "held after press")
+        try! held.press(leftCmd)
+        expect(log == [PostedEvent(keyCode: 0x37, isDown: true, flags: expectedCmdFlags)], "duplicate press is no-op")
+
+        held.release()
+        expect(!held.isHeld, "not held after release")
+        held.release()
+        expect(log == [
+            PostedEvent(keyCode: 0x37, isDown: true, flags: expectedCmdFlags),
+            PostedEvent(keyCode: 0x37, isDown: false, flags: [])
+        ], "LeftCommand down and idempotent up")
+    }
+
+    // 2. Chord Ctrl+Shift+K down & reverse-up, and switching shortcuts releases prior shortcut first.
+    do {
+        var log: [PostedEvent] = []
+        let held = HeldSystemShortcut { keyCode, isDown, flags in
+            log.append(PostedEvent(keyCode: keyCode, isDown: isDown, flags: flags))
+        }
+        let chord = SystemShortcut(modifiers: [.leftControl, .leftShift], key: 0x28)!
+        let ctrlFlag = SystemShortcut.Modifier.leftControl.flag
+        let ctrlShiftFlags: CGEventFlags = [ctrlFlag, SystemShortcut.Modifier.leftShift.flag]
+
+        try! held.press(chord)
+        expect(held.isHeld, "chord held")
+        expect(log == [
+            PostedEvent(keyCode: 0x3B, isDown: true, flags: ctrlFlag),
+            PostedEvent(keyCode: 0x38, isDown: true, flags: ctrlShiftFlags),
+            PostedEvent(keyCode: 0x28, isDown: true, flags: ctrlShiftFlags)
+        ], "chord down sequence")
+
+        held.release()
+        expect(!held.isHeld, "chord released")
+        expect(log == [
+            PostedEvent(keyCode: 0x3B, isDown: true, flags: ctrlFlag),
+            PostedEvent(keyCode: 0x38, isDown: true, flags: ctrlShiftFlags),
+            PostedEvent(keyCode: 0x28, isDown: true, flags: ctrlShiftFlags),
+            PostedEvent(keyCode: 0x28, isDown: false, flags: ctrlShiftFlags),
+            PostedEvent(keyCode: 0x38, isDown: false, flags: ctrlFlag),
+            PostedEvent(keyCode: 0x3B, isDown: false, flags: [])
+        ], "chord reverse-up sequence")
+
+        // Pressing a different shortcut while holding releases the old one first.
+        log.removeAll()
+        let leftCmd = SystemShortcut(modifiers: [.leftCommand], key: nil)!
+        let rightCtrl = SystemShortcut(modifiers: [.rightControl], key: nil)!
+        try! held.press(leftCmd)
+        try! held.press(rightCtrl)
+        expect(log == [
+            PostedEvent(keyCode: 0x37, isDown: true, flags: SystemShortcut.Modifier.leftCommand.flag),
+            PostedEvent(keyCode: 0x37, isDown: false, flags: []),
+            PostedEvent(keyCode: 0x3E, isDown: true, flags: SystemShortcut.Modifier.rightControl.flag)
+        ], "switching shortcut releases previous first")
+        held.release()
+    }
+
+    // 3. Partial failure unwinds already-posted keys in reverse order and rethrows.
+    do {
+        var log: [PostedEvent] = []
+        let held = HeldSystemShortcut { keyCode, isDown, flags in
+            if keyCode == 0x28 && isDown {
+                throw SystemShortcutSender.SendError.eventCreationFailed
+            }
+            log.append(PostedEvent(keyCode: keyCode, isDown: isDown, flags: flags))
+        }
+        let chord = SystemShortcut(modifiers: [.leftControl, .leftShift], key: 0x28)!
+        let ctrlFlag = SystemShortcut.Modifier.leftControl.flag
+        let ctrlShiftFlags: CGEventFlags = [ctrlFlag, SystemShortcut.Modifier.leftShift.flag]
+
+        var didThrow = false
+        do {
+            try held.press(chord)
+        } catch {
+            didThrow = true
+        }
+        expect(didThrow, "partial failure must rethrow")
+        expect(!held.isHeld, "not held after partial failure")
+        expect(log == [
+            PostedEvent(keyCode: 0x3B, isDown: true, flags: ctrlFlag),
+            PostedEvent(keyCode: 0x38, isDown: true, flags: ctrlShiftFlags),
+            PostedEvent(keyCode: 0x38, isDown: false, flags: ctrlFlag),
+            PostedEvent(keyCode: 0x3B, isDown: false, flags: [])
+        ], "partial failure unwinds modifiers in reverse")
+    }
+
+    // 4. Release retries once on transient error and never throws.
+    do {
+        var attempts: [PostedEvent] = []
+        var failFirstUp = true
+        let held = HeldSystemShortcut { keyCode, isDown, flags in
+            attempts.append(PostedEvent(keyCode: keyCode, isDown: isDown, flags: flags))
+            if !isDown && failFirstUp {
+                failFirstUp = false
+                throw SystemShortcutSender.SendError.eventCreationFailed
+            }
+        }
+        let leftCmd = SystemShortcut(modifiers: [.leftCommand], key: nil)!
+        try! held.press(leftCmd)
+        held.release()
+        expect(!held.isHeld, "release clears held state even after retry")
+        expect(attempts == [
+            PostedEvent(keyCode: 0x37, isDown: true, flags: SystemShortcut.Modifier.leftCommand.flag),
+            PostedEvent(keyCode: 0x37, isDown: false, flags: []),
+            PostedEvent(keyCode: 0x37, isDown: false, flags: [])
+        ], "release retries once on first throw")
+    }
+
+    // 5. deinit auto-releases held shortcut so modifiers cannot stay stuck.
+    do {
+        var log: [PostedEvent] = []
+        let leftCmd = SystemShortcut(modifiers: [.leftCommand], key: nil)!
+        let expectedCmdFlags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x0008)
+        do {
+            let held = HeldSystemShortcut { keyCode, isDown, flags in
+                log.append(PostedEvent(keyCode: keyCode, isDown: isDown, flags: flags))
+            }
+            try! held.press(leftCmd)
+            expect(held.isHeld, "held before deinit")
+        }
+        expect(log == [
+            PostedEvent(keyCode: 0x37, isDown: true, flags: expectedCmdFlags),
+            PostedEvent(keyCode: 0x37, isDown: false, flags: [])
+        ], "deinit auto-releases held shortcut")
+    }
+}
+print("PASS: held system shortcut engine")

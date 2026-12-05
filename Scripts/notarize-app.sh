@@ -3,6 +3,41 @@ set -euo pipefail
 root="${0:A:h:h}"
 cd "$root"
 
+usage() {
+  cat <<'EOF'
+Usage: Scripts/notarize-app.sh [--dmg]
+
+Options:
+  --dmg       After notarizing & stapling kkMic.app (+ kkMic.app.zip), also build,
+              notarize, staple, and Gatekeeper-verify dist/kkMic-<version>.dmg
+  -h, --help  Show this help message
+
+Environment:
+  BUILD_DMG=1     Same as --dmg
+  DMG_OUTPUT      Override output .dmg path when --dmg / BUILD_DMG=1 is enabled
+  NOTARY_PROFILE  Keychain profile name for xcrun notarytool (default: AppleNotary)
+EOF
+}
+
+build_dmg="${BUILD_DMG:-0}"
+while (( $# > 0 )); do
+  case "$1" in
+    --dmg)
+      build_dmg=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      print -u2 "Error: unknown argument '$1'"
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
 # Verify Developer ID Application identity is installed in Keychain
 dev_id="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Developer ID Application:/ {print $2; exit}')"
 if [[ -z "$dev_id" ]]; then
@@ -48,3 +83,20 @@ xcrun stapler validate "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip_path"
 spctl -a -vvv -t exec "$app"
 print "Notarized & ready: $zip_path"
+
+if [[ "$build_dmg" == "1" ]]; then
+  version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+  dmg_path="${DMG_OUTPUT:-$root/dist/kkMic-${version}.dmg}"
+
+  CODESIGN_IDENTITY="$dev_id" CODESIGN_TIMESTAMP=1 DMG_OUTPUT="$dmg_path" "$root/Scripts/build-dmg.sh"
+
+  print "Submitting $dmg_path to Apple Notarization..."
+  xcrun notarytool submit "$dmg_path" --keychain-profile "$profile" "${keychain_args[@]}" --wait
+
+  print "Stapling notarization ticket to $dmg_path..."
+  xcrun stapler staple "$dmg_path"
+  xcrun stapler validate "$dmg_path"
+
+  spctl -a -vvv -t open --context context:primary-signature "$dmg_path"
+  print "Notarized & ready: $dmg_path"
+fi

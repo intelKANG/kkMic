@@ -13,12 +13,18 @@ final class VoiceCoordinator {
     private let command: ([String: Any]) throws -> Void
     private let shortcut: () throws -> Void
     private let report: (String) -> Void
+    private let deliveryModeProvider: () -> ShortcutRelay.DeliveryMode
+    private let holdDown: () throws -> Void
+    private let holdUp: () -> Void
+    private let clock: () -> TimeInterval
     private var activeID: UUID?
     private var ready = false
     private var keyboardHeld = false
     private var keyboardPassThrough = false
     private var passedThroughWhileUnavailable = false
     private var deferredToggle: UUID?
+    private var deferredHoldDown: UUID?
+    private var lastRemotePressUptime: TimeInterval = 0
     private var timeoutWork: DispatchWorkItem?
     private(set) var needsRecovery = false
     var allowKeyboardFallbackWhenNotReady: Bool
@@ -30,11 +36,19 @@ final class VoiceCoordinator {
          command: @escaping ([String: Any]) throws -> Void,
          shortcut: @escaping () throws -> Void, report: @escaping (String) -> Void,
          allowKeyboardFallbackWhenNotReady: Bool = false,
-         isTargetAlreadyCapturing: @escaping () -> Bool = { false }) {
+         isTargetAlreadyCapturing: @escaping () -> Bool = { false },
+         deliveryModeProvider: @escaping () -> ShortcutRelay.DeliveryMode = { .toggle },
+         holdDown: @escaping () throws -> Void = {},
+         holdUp: @escaping () -> Void = {},
+         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.beginOutput = beginOutput; self.endOutput = endOutput
         self.command = command; self.shortcut = shortcut; self.report = report
         self.allowKeyboardFallbackWhenNotReady = allowKeyboardFallbackWhenNotReady
         self.isTargetAlreadyCapturing = isTargetAlreadyCapturing
+        self.deliveryModeProvider = deliveryModeProvider
+        self.holdDown = holdDown
+        self.holdUp = holdUp
+        self.clock = clock
     }
     var phase: VoiceSession.Phase { session.phase }
     @discardableResult func setRemoteGesture(_ gesture: VoiceSession.RemoteGesture) -> Bool {
@@ -67,11 +81,13 @@ final class VoiceCoordinator {
             if (isUsingLocalFallback && activeID != nil) || (lastSessionWasLocalFallback && deferredToggle != nil) {
                 return
             }
+            deferredHoldDown = nil
+            holdUp()
             cancel()
             if deferredToggle != nil {
                 deferredToggle = nil
                 needsRecovery = true
-                report("唤醒键中断，请检查输入软件状态")
+                report(L10n.t("唤醒键中断，请检查输入软件状态", "Trigger key interrupted — check your dictation app"))
             }
             keyboardHeld = false
         }
@@ -88,14 +104,19 @@ final class VoiceCoordinator {
             if source == .keyboard && keyboardPassThrough {
                 passedThroughWhileUnavailable = true
                 needsRecovery = true
-                report("遥控器未就绪，请检查输入软件状态")
-            } else { report("未连接遥控器") }
+                report(L10n.t("遥控器未就绪，请检查输入软件状态", "Remote not ready — check your dictation app"))
+            } else { report(L10n.t("未连接遥控器", "Remote not connected")) }
             return
         }
-        guard deferredToggle == nil else { report("等待释放唤醒键。") ; return }
-        guard !needsRecovery else { report("输入软件状态未确认") ; return }
+        guard deferredToggle == nil else { report(L10n.t("等待释放唤醒键。", "Release trigger key to continue.")) ; return }
+        guard !needsRecovery else { report(L10n.t("输入软件状态未确认", "Dictation app state unconfirmed")) ; return }
+        let now = clock()
+        if source == .remote {
+            lastRemotePressUptime = now
+        }
         let origin: ShortcutRelay.Origin
         if case .idle = session.phase {
+            relay.deliveryMode = deliveryModeProvider()
             isUsingLocalFallback = !ready
             lastSessionWasLocalFallback = isUsingLocalFallback
             if source == .keyboard {
@@ -108,12 +129,19 @@ final class VoiceCoordinator {
         } else {
             origin = source == .keyboard ? keyboardOrigin : .remote
         }
-        apply(relay.handle(session.press(source, at: ProcessInfo.processInfo.systemUptime),
+        apply(relay.handle(session.press(source, at: now),
                            origin: origin))
     }
     func release(_ source: VoiceSession.Source) {
+        release(source, at: clock())
+    }
+    func releaseShortTap(_ source: VoiceSession.Source) {
+        let timestamp = (source == .remote) ? lastRemotePressUptime : clock()
+        release(source, at: timestamp)
+    }
+    private func release(_ source: VoiceSession.Source, at time: TimeInterval) {
         if source == .keyboard { keyboardHeld = false }
-        apply(relay.handle(session.release(source, at: ProcessInfo.processInfo.systemUptime),
+        apply(relay.handle(session.release(source, at: time),
                            origin: source == .keyboard ? keyboardOrigin : .remote))
         if source == .keyboard {
             if let id = deferredToggle {
@@ -121,11 +149,15 @@ final class VoiceCoordinator {
                 lastSessionWasLocalFallback = false
                 apply([.sendToggle(id)])
             }
+            if let id = deferredHoldDown {
+                deferredHoldDown = nil
+                apply([.holdDown(id)])
+            }
             if case .recording(let id) = session.phase, activeID == id {
                 let actions = relay.audioReady(id)
                 apply(actions)
                 if case .recording(id) = session.phase, !needsRecovery {
-                    report("收音中")
+                    report(L10n.t("收音中", "Recording"))
                 }
             }
         }
@@ -136,11 +168,13 @@ final class VoiceCoordinator {
         guard keyboardHeld else { return }
         keyboardHeld = false
         deferredToggle = nil
+        deferredHoldDown = nil
+        holdUp()
         if let id = activeID { apply(relay.failed(id)) }
         apply(relay.handle(session.cancel(), origin: .remote))
         passedThroughWhileUnavailable = true
         needsRecovery = true
-        report("唤醒键中断，请检查输入软件状态")
+        report(L10n.t("唤醒键中断，请检查输入软件状态", "Trigger key interrupted — check your dictation app"))
     }
     func audioStarted() {
         guard case .starting(let id) = session.phase, activeID == id else { return }
@@ -148,29 +182,32 @@ final class VoiceCoordinator {
         _ = session.didStart(id)
         if !keyboardHeld { apply(relay.audioReady(id)) }
         guard session.phase == .recording(id), !needsRecovery else { return }
-        report(keyboardHeld ? "等待释放唤醒键" : "收音中")
+        report(keyboardHeld ? L10n.t("等待释放唤醒键", "Release trigger key") : L10n.t("收音中", "Recording"))
     }
     func cancel() { apply(relay.handle(session.cancel(), origin: .remote)) }
     func cancelWithoutSubmitting() {
-        guard let id = activeID else { report("未在收音"); return }
-        relay.cancelled(id)
+        guard let id = activeID else { report(L10n.t("未在收音", "Not recording")); return }
+        deferredHoldDown = nil
+        apply(relay.cancelAndRelease(id))
         apply(relay.handle(session.cancel(), origin: .remote))
         passedThroughWhileUnavailable = false
         needsRecovery = false
-        report("已取消收音")
+        report(L10n.t("已取消收音", "Recording cancelled"))
     }
     func audioFailed(_ message: String) {
+        deferredHoldDown = nil
         if let id = activeID {
             let hadDeferredToggle = (deferredToggle != nil)
             deferredToggle = nil
             if keyboardPassThrough {
                 apply(relay.failed(id))
             } else if hadDeferredToggle {
-                relay.cancelled(id)
+                apply(relay.cancelAndRelease(id))
             } else if case .starting = session.phase {
-                relay.cancelled(id)
+                apply(relay.cancelAndRelease(id))
             }
         }
+        holdUp()
         cancel()
         report(message)
     }
@@ -192,10 +229,10 @@ final class VoiceCoordinator {
                         // before opening CoreAudio. AudioDeviceStart can block long
                         // enough for the helper's probe deadline to expire.
                         try beginOutput(id)
-                        report("正在启动收音…")
+                        report(L10n.t("正在启动收音…", "Starting recording…"))
                         let timeout = DispatchWorkItem { [weak self] in
                             guard let self, self.phase == .starting(id) else { return }
-                            self.audioFailed("收音启动超时")
+                            self.audioFailed(L10n.t("收音启动超时", "Recording start timed out"))
                         }
                         timeoutWork = timeout
                         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
@@ -214,6 +251,7 @@ final class VoiceCoordinator {
                 }
             case .capture(.end(let id)):
                 guard activeID == id else { continue }
+                deferredHoldDown = nil
                 let wasLocalFallback = isUsingLocalFallback
                 isUsingLocalFallback = false
                 timeoutWork?.cancel(); timeoutWork = nil
@@ -224,10 +262,11 @@ final class VoiceCoordinator {
                 let releaseError = endOutput(id)
                 activeID = nil
                 session.didStop(id)
+                holdUp()
                 if let releaseError {
                     needsRecovery = true
-                    report("音频设备释放失败：\(releaseError)")
-                } else { report("收音已结束。") }
+                    report(L10n.f("音频设备释放失败：%@", "Failed to release audio device: %@", releaseError))
+                } else { report(L10n.t("收音已结束。", "Recording finished.")) }
             case .sendToggle(let id):
                 if keyboardHeld { deferredToggle = id; break }
                 // End toggles are generated after capture teardown; starts only
@@ -236,11 +275,23 @@ final class VoiceCoordinator {
                 catch {
                     apply(relay.failed(id))
                     if activeID == id { apply(relay.handle(session.cancel(), origin: .remote)) }
-                    report("快捷键发送失败：\(error.localizedDescription)")
+                    report(L10n.f("快捷键发送失败：%@", "Failed to send shortcut: %@", error.localizedDescription))
                 }
+            case .holdDown(let id):
+                if keyboardHeld { deferredHoldDown = id; break }
+                do { try holdDown() }
+                catch {
+                    holdUp()
+                    apply(relay.failed(id))
+                    if activeID == id { apply(relay.handle(session.cancel(), origin: .remote)) }
+                    report(L10n.f("快捷键发送失败：%@", "Failed to send shortcut: %@", error.localizedDescription))
+                }
+            case .holdUp:
+                deferredHoldDown = nil
+                holdUp()
             case .synchronizationUncertain:
                 needsRecovery = true
-                report("输入软件状态未知，重连后再试")
+                report(L10n.t("输入软件状态未知，重连后再试", "Dictation app state unknown — reconnect and try again"))
             }
         }
     }

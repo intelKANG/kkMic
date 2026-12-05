@@ -3,18 +3,59 @@ import XCTest
 
 final class ButtonMappingsTests: XCTestCase {
     func testDefaultsCoverAllButtonsAndSwitcherOverride() {
+        XCTAssertEqual(RemoteButton.all.count, 15)
+        XCTAssertTrue(RemoteButton.all.contains(where: { $0.id == "09" }))
         XCTAssertEqual(Set(ButtonMappings.defaults.buttons.keys), Set(RemoteButton.all.map(\.id)))
+        XCTAssertEqual(Set(ButtonMappings.jieli011BDefaults.buttons.keys), Set(RemoteButton.all.map(\.id)))
+        XCTAssertFalse(ButtonMappings.defaults.appSwitcherNavigation)
+        XCTAssertEqual(ButtonMappings.defaults.buttons["05"], .init(target: "appSwitcherLeft"))
+        XCTAssertEqual(ButtonMappings.defaults.buttons["06"], .init(target: "appSwitcherRight"))
+        XCTAssertEqual(ButtonMappings.defaults.buttons["07"], .init(target: "sendEnter"))
+        XCTAssertEqual(ButtonMappings.defaults.buttons["09"], .init(target: "toggleVoiceRecording"))
+        XCTAssertEqual(ButtonMappings.jieli011BDefaults.buttons["07"], .init(target: "toggleVoiceRecording"))
+        XCTAssertEqual(ButtonMappings.jieli011BDefaults.buttons["09"], .init(target: "sendEnter"))
+        XCTAssertEqual(ButtonMappings.defaults(for: .standard), .defaults)
+        XCTAssertEqual(ButtonMappings.defaults(for: .jieli011B), .jieli011BDefaults)
+
         var sent: [[String: Any]] = []
         let dispatcher = ButtonActionDispatcher(mappings: .defaults, send: { sent.append($0) }, cancelVoice: {}, status: { _ in })
         dispatcher.down("05"); dispatcher.down("05")
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(sent.first?["target"] as? String, "appSwitcherLeft")
-        dispatcher.up("05"); dispatcher.down("07")
+        XCTAssertTrue(dispatcher.switcherActive)
+        dispatcher.up("05"); dispatcher.down("06")
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.last?["target"] as? String, "appSwitcherRight")
+        XCTAssertTrue(dispatcher.switcherActive)
+        dispatcher.up("06"); dispatcher.down("07")
         XCTAssertEqual(sent.last?["type"] as? String, "app_switcher_commit")
+        XCTAssertFalse(dispatcher.switcherActive)
         dispatcher.up("07")
-        dispatcher.mappings.appSwitcherNavigation = false
+
+        // Left button ("05") is unlocked and can be remapped freely.
+        dispatcher.mappings.buttons["05"] = .init(target: "arrowLeft")
         dispatcher.down("05")
         XCTAssertEqual(sent.last?["target"] as? String, "arrowLeft")
+        dispatcher.up("05")
+
+        // On 0x011B where "07" is mapped to toggleVoiceRecording, "07" still commits App Switcher when active.
+        var voiceToggles = 0
+        var jieliSent: [[String: Any]] = []
+        let jieliDispatcher = ButtonActionDispatcher(
+            mappings: .jieli011BDefaults,
+            send: { jieliSent.append($0) },
+            cancelVoice: {},
+            status: { _ in }
+        )
+        jieliDispatcher.toggleVoice = { voiceToggles += 1 }
+        jieliDispatcher.down("05"); jieliDispatcher.up("05")
+        XCTAssertTrue(jieliDispatcher.switcherActive)
+        jieliDispatcher.down("07"); jieliDispatcher.up("07")
+        XCTAssertEqual(jieliSent.last?["type"] as? String, "app_switcher_commit")
+        XCTAssertFalse(jieliDispatcher.switcherActive)
+        XCTAssertEqual(voiceToggles, 0)
+        jieliDispatcher.down("07"); jieliDispatcher.up("07")
+        XCTAssertEqual(voiceToggles, 1)
     }
 
     func testBuiltInAndCustomRoutingAndHoldDebounce() {
@@ -129,6 +170,118 @@ final class ButtonMappingsTests: XCTestCase {
         }
         wait(for: [longExp], timeout: 1.0)
         XCTAssertEqual(sentTargets, ["mute", "showDesktop", "lockScreen"])
+    }
+
+    func testLegacySwitcherMigrationAndProfileIsolation() throws {
+        let suite = "local.kkmic.profile.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ButtonMappingStore(defaults: defaults)
+
+        // Legacy v1 JSON with appSwitcherNavigation == true and no "09" migrates "05"/"06" to appSwitcherLeft/Right.
+        let legacyJSON = """
+        {
+          "appSwitcherNavigation": true,
+          "buttons": {
+            "03": { "target": "arrowUp" },
+            "04": { "target": "arrowDown" },
+            "05": { "target": "arrowLeft" },
+            "06": { "target": "arrowRight" },
+            "07": { "target": "sendEnter" },
+            "0E": { "target": "openURL:https://example.com" }
+          },
+          "doubleTapButtons": {
+            "08": { "target": "showDesktop" }
+          }
+        }
+        """
+        defaults.set(Data(legacyJSON.utf8), forKey: "remoteButtonMappings.v1")
+
+        let migratedStandard = store.load(profile: .standard)
+        XCTAssertFalse(migratedStandard.appSwitcherNavigation)
+        XCTAssertEqual(migratedStandard.buttons["05"], .init(target: "appSwitcherLeft"))
+        XCTAssertEqual(migratedStandard.buttons["06"], .init(target: "appSwitcherRight"))
+        XCTAssertEqual(migratedStandard.buttons["07"], .init(target: "sendEnter"))
+        XCTAssertEqual(migratedStandard.buttons["09"], .init(target: "toggleVoiceRecording"))
+        XCTAssertEqual(migratedStandard.buttons["0E"], .init(target: "openURL:https://example.com"))
+        XCTAssertEqual(migratedStandard.doubleTapButtons["08"], .init(target: "showDesktop"))
+
+        // First-time 0x011B load inherits non-07/09 customizations from standard while forcing 07=voice and 09=sendEnter.
+        let initialJieLi = store.load(profile: .jieli011B)
+        XCTAssertEqual(initialJieLi.buttons["07"], .init(target: "toggleVoiceRecording"))
+        XCTAssertEqual(initialJieLi.buttons["09"], .init(target: "sendEnter"))
+        XCTAssertEqual(initialJieLi.buttons["0E"], .init(target: "openURL:https://example.com"))
+        XCTAssertEqual(initialJieLi.doubleTapButtons["08"], .init(target: "showDesktop"))
+        XCTAssertNil(defaults.data(forKey: "remoteButtonMappings.jieli011b.v1"))
+
+        // Saving into 0x011B profile must not modify standard profile.
+        var editedJieLi = initialJieLi
+        editedJieLi.buttons["0F"] = .init(target: "pasteText", text: "你好")
+        try store.save(editedJieLi, profile: .jieli011B)
+        XCTAssertEqual(store.load(profile: .jieli011B).buttons["0F"], .init(target: "pasteText", text: "你好"))
+        XCTAssertEqual(store.load(profile: .standard).buttons["0F"], ButtonAction.none)
+        XCTAssertEqual(store.load(profile: .standard).buttons["07"], .init(target: "sendEnter"))
+        XCTAssertEqual(store.load(profile: .standard).buttons["09"], .init(target: "toggleVoiceRecording"))
+
+        // Legacy JSON with appSwitcherNavigation == false preserves explicit arrowLeft/arrowRight.
+        let legacyOffJSON = """
+        {
+          "appSwitcherNavigation": false,
+          "buttons": {
+            "05": { "target": "arrowLeft" },
+            "06": { "target": "arrowRight" }
+          }
+        }
+        """
+        defaults.set(Data(legacyOffJSON.utf8), forKey: "remoteButtonMappings.v1")
+        let preservedStandard = store.load(profile: .standard)
+        XCTAssertEqual(preservedStandard.buttons["05"], .init(target: "arrowLeft"))
+        XCTAssertEqual(preservedStandard.buttons["06"], .init(target: "arrowRight"))
+    }
+
+    func testExpandedActionsValidationPassthroughAndNativeVoiceSkip() {
+        XCTAssertEqual(ActionCatalog.sections.count, 6)
+        XCTAssertNotNil(ActionCatalog.label(for: "appSwitcherLeft"))
+        XCTAssertNotNil(ActionCatalog.label(for: "focusInput"))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openAppFocus:com.anthropic.claudefordesktop")))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openURL:https://example.com")))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openURL:raycast://extensions")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openURL:not a url")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openURL:123://bad")))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "pasteText", text: "hello")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "pasteText", text: "line1\nline2")))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "passthrough:space")))
+
+        var sent: [[String: Any]] = []
+        var voiceToggles = 0
+        var mappings = ButtonMappings.defaults
+        mappings.buttons["0E"] = .init(target: "pasteText", text: "hello")
+        mappings.buttons["0F"] = .init(target: "passthrough:space")
+        let dispatcher = ButtonActionDispatcher(mappings: mappings, send: { sent.append($0) }, cancelVoice: {}, status: { _ in })
+        dispatcher.toggleVoice = { voiceToggles += 1 }
+        dispatcher.skipNativeVoiceButtonSingleTap = true
+
+        // skipNativeVoiceButtonSingleTap skips "09" when single-tap is toggleVoiceRecording without double/long press.
+        dispatcher.down("09"); dispatcher.up("09")
+        XCTAssertEqual(voiceToggles, 0)
+
+        // pasteText routes to typeTextOnly.
+        dispatcher.down("0E"); dispatcher.up("0E")
+        XCTAssertEqual(sent.last?["target"] as? String, "typeTextOnly")
+        XCTAssertEqual(sent.last?["text"] as? String, "hello")
+
+        // passthrough sends post_key_down on down and post_key_up on up and disconnect.
+        dispatcher.down("0F")
+        XCTAssertEqual(sent.last?["type"] as? String, "post_key_down")
+        XCTAssertEqual(sent.last?["target"] as? String, "space")
+        dispatcher.up("0F")
+        XCTAssertEqual(sent.last?["type"] as? String, "post_key_up")
+        XCTAssertEqual(sent.last?["target"] as? String, "space")
+
+        dispatcher.down("0F")
+        dispatcher.deviceDisconnected()
+        XCTAssertEqual(sent.last?["type"] as? String, "post_key_up")
+        XCTAssertEqual(sent.last?["target"] as? String, "space")
     }
 
 }

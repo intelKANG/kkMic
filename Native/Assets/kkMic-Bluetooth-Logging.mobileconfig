@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadDescription</key>
+			<string>Enables live, memory-only debug logging and private data visibility exclusively for com.apple.bluetooth with zero disk persistence.</string>
+			<key>PayloadDisplayName</key>
+			<string>Bluetooth Live Debug Logging (Memory-Only)</string>
+			<key>PayloadEnabled</key>
+			<true/>
+			<key>PayloadIdentifier</key>
+			<string>local.kkvoice.bluetooth-logging.payload</string>
+			<key>PayloadType</key>
+			<string>com.apple.system.logging</string>
+			<key>PayloadUUID</key>
+			<string>A557CFC5-BEED-4627-A415-30EA86D555C5</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>Subsystems</key>
+			<dict>
+				<key>com.apple.bluetooth</key>
+				<dict>
+					<key>DEFAULT-OPTIONS</key>
+					<dict>
+						<key>Enable-Private-Data</key>
+						<true/>
+						<key>Level</key>
+						<dict>
+							<key>Enable</key>
+							<string>Debug</string>
+						</dict>
+					</dict>
+				</dict>
+			</dict>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Enables live, memory-only Bluetooth debug logging (com.apple.bluetooth) for kkMic short-report Google TV remote compatibility, with zero disk persistence and no global private data logging.</string>
+	<key>PayloadDisplayName</key>
+	<string>kkMic Bluetooth Logging (Short-Report Remote Compatibility)</string>
+	<key>PayloadIdentifier</key>
+	<string>local.kkvoice.bluetooth-logging</string>
+	<key>PayloadOrganization</key>
+	<string>kkMic</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>F5B349DB-0292-49F9-ABDA-C3AE0BA95AFD</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

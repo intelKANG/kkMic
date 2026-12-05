@@ -131,12 +131,12 @@ struct KeyboardListenerStatus {
 
     var text: String {
         switch state {
-        case .disabled: return "未启用"
-        case .stopped: return "未连接"
-        case .starting: return "启动中"
-        case .ready: return "已启用"
-        case .permissionRequired: return "需要\(AppModel.accessibilityPermissionName)权限"
-        case .failed: return "启动失败"
+        case .disabled: return L10n.t("未启用", "Disabled")
+        case .stopped: return L10n.t("未连接", "Disconnected")
+        case .starting: return L10n.t("启动中", "Starting")
+        case .ready: return L10n.t("已启用", "Enabled")
+        case .permissionRequired: return L10n.f("需要%@权限", "Needs %@", AppModel.accessibilityPermissionName)
+        case .failed: return L10n.t("启动失败", "Failed")
         }
     }
 }

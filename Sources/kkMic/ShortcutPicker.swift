@@ -6,28 +6,28 @@ import VoiceSessions
 extension ShortcutDefinition {
     static func localizedKeyLabel(for keyName: String) -> String {
         switch keyName {
-        case "Space": return "空格"
-        case "Return": return "回车 ↩"
+        case "Space": return L10n.t("空格", "Space")
+        case "Return": return L10n.t("回车 ↩", "Return ↩")
         case "Escape": return "Esc ⎋"
         case "Tab": return "Tab ⇥"
-        case "Backspace": return "退格 ⌫"
-        case "ForwardDelete": return "删除 ⌦"
+        case "Backspace": return L10n.t("退格 ⌫", "Delete ⌫")
+        case "ForwardDelete": return L10n.t("删除 ⌦", "Forward Delete ⌦")
         case "Home": return "Home ↖"
         case "End": return "End ↘"
         case "PageUp": return "Page Up ⇞"
         case "PageDown": return "Page Down ⇟"
-        case "ArrowUp": return "↑ 方向上"
-        case "ArrowDown": return "↓ 方向下"
-        case "ArrowLeft": return "← 方向左"
-        case "ArrowRight": return "→ 方向右"
-        case "LeftCommand": return "左 ⌘ Command"
-        case "RightCommand": return "右 ⌘ Command"
-        case "LeftOption": return "左 ⌥ Option"
-        case "RightOption": return "右 ⌥ Option"
-        case "LeftControl": return "左 ⌃ Control"
-        case "RightControl": return "右 ⌃ Control"
-        case "LeftShift": return "左 ⇧ Shift"
-        case "RightShift": return "右 ⇧ Shift"
+        case "ArrowUp": return L10n.t("↑ 方向上", "↑ Up Arrow")
+        case "ArrowDown": return L10n.t("↓ 方向下", "↓ Down Arrow")
+        case "ArrowLeft": return L10n.t("← 方向左", "← Left Arrow")
+        case "ArrowRight": return L10n.t("→ 方向右", "→ Right Arrow")
+        case "LeftCommand": return L10n.t("左 ⌘ Command", "Left ⌘ Command")
+        case "RightCommand": return L10n.t("右 ⌘ Command", "Right ⌘ Command")
+        case "LeftOption": return L10n.t("左 ⌥ Option", "Left ⌥ Option")
+        case "RightOption": return L10n.t("右 ⌥ Option", "Right ⌥ Option")
+        case "LeftControl": return L10n.t("左 ⌃ Control", "Left ⌃ Control")
+        case "RightControl": return L10n.t("右 ⌃ Control", "Right ⌃ Control")
+        case "LeftShift": return L10n.t("左 ⇧ Shift", "Left ⇧ Shift")
+        case "RightShift": return L10n.t("右 ⇧ Shift", "Right ⇧ Shift")
         case "Fn": return "Fn"
         default: return keyName
         }
@@ -35,7 +35,7 @@ extension ShortcutDefinition {
 
     static func compactKeySymbol(for keyName: String) -> String {
         switch keyName {
-        case "Space": return "空格"
+        case "Space": return L10n.t("空格", "Space")
         case "Return": return "↩"
         case "Escape": return "Esc"
         case "Tab": return "⇥"
@@ -49,14 +49,14 @@ extension ShortcutDefinition {
         case "ArrowDown": return "↓"
         case "ArrowLeft": return "←"
         case "ArrowRight": return "→"
-        case "LeftCommand": return "左 ⌘"
-        case "RightCommand": return "右 ⌘"
-        case "LeftOption": return "左 ⌥"
-        case "RightOption": return "右 ⌥"
-        case "LeftControl": return "左 Control"
-        case "RightControl": return "右 Control"
-        case "LeftShift": return "左 Shift"
-        case "RightShift": return "右 Shift"
+        case "LeftCommand": return L10n.t("左 ⌘", "Left ⌘")
+        case "RightCommand": return L10n.t("右 ⌘", "Right ⌘")
+        case "LeftOption": return L10n.t("左 ⌥", "Left ⌥")
+        case "RightOption": return L10n.t("右 ⌥", "Right ⌥")
+        case "LeftControl": return L10n.t("左 Control", "Left Control")
+        case "RightControl": return L10n.t("右 Control", "Right Control")
+        case "LeftShift": return L10n.t("左 Shift", "Left Shift")
+        case "RightShift": return L10n.t("右 Shift", "Right Shift")
         case "Fn": return "Fn"
         default: return keyName
         }
@@ -67,13 +67,13 @@ extension ShortcutDefinition {
         let lowerMods = Set(modifiers.map { $0.lowercased() })
         if lowerMods.contains("fn") { prefix += "Fn " }
         if lowerMods.contains("control") || lowerMods.contains("leftcontrol") { prefix += "⌃" }
-        if lowerMods.contains("rightcontrol") { prefix += "右⌃" }
+        if lowerMods.contains("rightcontrol") { prefix += L10n.t("右⌃", "R⌃") }
         if lowerMods.contains("option") || lowerMods.contains("leftoption") { prefix += "⌥" }
-        if lowerMods.contains("rightoption") { prefix += "右⌥" }
+        if lowerMods.contains("rightoption") { prefix += L10n.t("右⌥", "R⌥") }
         if lowerMods.contains("shift") || lowerMods.contains("leftshift") { prefix += "⇧" }
-        if lowerMods.contains("rightshift") { prefix += "右⇧" }
+        if lowerMods.contains("rightshift") { prefix += L10n.t("右⇧", "R⇧") }
         if lowerMods.contains("command") || lowerMods.contains("leftcommand") { prefix += "⌘" }
-        if lowerMods.contains("rightcommand") { prefix += "右⌘" }
+        if lowerMods.contains("rightcommand") { prefix += L10n.t("右⌘", "R⌘") }
         return prefix + Self.compactKeySymbol(for: keyName)
     }
 
@@ -160,14 +160,14 @@ private struct ShortcutRecorderPanelView: View {
                 Image(systemName: "keyboard.badge.ellipsis")
                     .font(.title3)
                     .foregroundStyle(Color.accentColor)
-                Text("录制快捷键")
+                Text(L10n.t("录制快捷键", "Record Shortcut"))
                     .font(.headline)
                     .foregroundStyle(.primary)
                 Spacer()
             }
 
             VStack(spacing: DS.s8) {
-                Text("请按下快捷键")
+                Text(L10n.t("请按下快捷键", "Press a shortcut"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
@@ -177,7 +177,7 @@ private struct ShortcutRecorderPanelView: View {
                     .padding(.horizontal, DS.s16)
                     .padding(.vertical, 6)
 
-                Text("直接按键自动识别 · 按 Esc 取消")
+                Text(L10n.t("直接按键自动识别 · 按 Esc 取消", "Press any key to capture · Esc to cancel"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -193,15 +193,15 @@ private struct ShortcutRecorderPanelView: View {
             )
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("手动选择")
+                Text(L10n.t("手动选择", "Manual Selection"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: DS.s12) {
-                    Text("主键")
+                    Text(L10n.t("主键", "Key"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .frame(width: 44, alignment: .leading)
+                        .frame(width: L10n.isEnglish ? 64 : 44, alignment: .leading)
 
                     Menu {
                         ForEach(ShortcutDefinition.supportedKeyNames, id: \.self) { name in
@@ -223,10 +223,10 @@ private struct ShortcutRecorderPanelView: View {
                 }
 
                 HStack(alignment: .top, spacing: DS.s12) {
-                    Text("修饰键")
+                    Text(L10n.t("修饰键", "Modifiers"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .frame(width: 44, alignment: .leading)
+                        .frame(width: L10n.isEnglish ? 64 : 44, alignment: .leading)
                         .padding(.top, 4)
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -259,12 +259,12 @@ private struct ShortcutRecorderPanelView: View {
 
             HStack {
                 Spacer()
-                Button("取消") {
+                Button(L10n.t("取消", "Cancel")) {
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button("确定") {
+                Button(L10n.t("确定", "OK")) {
                     validateAndSubmit()
                 }
                 .buttonStyle(.borderedProminent)
@@ -272,7 +272,7 @@ private struct ShortcutRecorderPanelView: View {
             }
         }
         .padding(DS.s20)
-        .frame(width: 360)
+        .frame(width: L10n.isEnglish ? 390 : 360)
         .background(DS.windowBackground)
     }
 
@@ -300,11 +300,11 @@ private struct ShortcutRecorderPanelView: View {
 
     private func validateAndSubmit() {
         guard let value = ShortcutDefinition(keyName: state.selectedKey, modifiers: state.orderedModifiers) else {
-            state.errorMessage = "单独修饰键不能再叠加其他修饰键"
+            state.errorMessage = L10n.t("单独修饰键不能再叠加其他修饰键", "A standalone modifier key cannot be combined with other modifiers.")
             return
         }
         if globalWake && !value.supportedByLegacyKeyboardTrigger {
-            state.errorMessage = "键盘触发键使用字母或数字时需搭配修饰键"
+            state.errorMessage = L10n.t("键盘触发键使用字母或数字时需搭配修饰键", "Letter or number keys require a modifier for Keyboard Trigger.")
             return
         }
         onConfirm(value)
@@ -318,13 +318,14 @@ enum ShortcutPicker {
         let state = ShortcutCaptureState(previous: previous)
         var confirmedResult: ShortcutDefinition? = nil
 
+        let panelWidth: CGFloat = L10n.isEnglish ? 390 : 360
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 340),
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 340),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        panel.title = "录制快捷键"
+        panel.title = L10n.t("录制快捷键", "Record Shortcut")
         panel.isReleasedWhenClosed = false
         panel.appearance = AppModel.currentWindowAppearance
 

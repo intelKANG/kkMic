@@ -5,9 +5,9 @@ import VoiceSessions
 
 struct ButtonMappingsView: View {
     private enum EditingGesture: String, CaseIterable, Identifiable {
-        case singleTap = "单击"
-        case doubleTap = "双击"
-        case longPress = "长按"
+        case singleTap
+        case doubleTap
+        case longPress
         var id: String { rawValue }
     }
 
@@ -16,46 +16,53 @@ struct ButtonMappingsView: View {
     @State private var draft: ButtonMappings
     @State private var selectedButtonID: String
     @State private var editingGesture: EditingGesture = .singleTap
+    @State private var installedAppPresets: [ResolvedAppPreset] = AppPresetCatalog.installedPresets()
 
     private let customShortcutChoice = "__shortcut"
     private let chooseAppChoice = "__app"
+    private let openURLChoice = "__url"
     private let chooseFileChoice = "__file"
     private let typeTextChoice = "__text"
+    private let pasteTextChoice = "__pasteText"
     private let snapnoteChoice = "__snapnote"
 
     private struct ButtonMeta: Identifiable {
         let id: String
-        let name: String
+        let zhName: String
+        let enName: String
         let symbol: String
-        let isFixedVoice: Bool
+
+        var name: String {
+            L10n.t(zhName, enName)
+        }
     }
 
     // Left column (top-to-bottom matching the physical Google TV remote left side)
     private static let leftColumnItems: [ButtonMeta] = [
-        .init(id: "03", name: "方向上", symbol: "arrow.up", isFixedVoice: false),
-        .init(id: "05", name: "方向左", symbol: "arrow.left", isFixedVoice: false),
-        .init(id: "04", name: "方向下", symbol: "arrow.down", isFixedVoice: false),
-        .init(id: "0B", name: "返回", symbol: "arrow.uturn.backward", isFixedVoice: false),
-        .init(id: "0A", name: "Home", symbol: "house.fill", isFixedVoice: false),
-        .init(id: "0E", name: "YouTube", symbol: "play.rectangle.fill", isFixedVoice: false),
-        .init(id: "01", name: "电源", symbol: "power", isFixedVoice: false)
+        .init(id: "03", zhName: "方向上", enName: "Up", symbol: "arrow.up"),
+        .init(id: "05", zhName: "方向左", enName: "Left", symbol: "arrow.left"),
+        .init(id: "04", zhName: "方向下", enName: "Down", symbol: "arrow.down"),
+        .init(id: "0B", zhName: "返回", enName: "Back", symbol: "arrow.uturn.backward"),
+        .init(id: "0A", zhName: "Home", enName: "Home", symbol: "house.fill"),
+        .init(id: "0E", zhName: "YouTube", enName: "YouTube", symbol: "play.rectangle.fill"),
+        .init(id: "01", zhName: "电源", enName: "Power", symbol: "power")
     ]
 
     // Right column (strict monotonic top-to-bottom matching RemoteIllustration.anchorPoint(for:).y)
     private static let rightColumnItems: [ButtonMeta] = [
-        .init(id: "07", name: "确认", symbol: "circle.inset.filled", isFixedVoice: false),
-        .init(id: "06", name: "方向右", symbol: "arrow.right", isFixedVoice: false),
-        .init(id: "0C", name: "音量＋", symbol: "speaker.wave.3.fill", isFixedVoice: false),
-        .init(id: "0D", name: "音量－", symbol: "speaker.wave.1.fill", isFixedVoice: false),
-        .init(id: "voice", name: "语音键", symbol: "mic.fill", isFixedVoice: true),
-        .init(id: "08", name: "静音", symbol: "speaker.slash.fill", isFixedVoice: false),
-        .init(id: "0F", name: "Netflix", symbol: "film.fill", isFixedVoice: false),
-        .init(id: "11", name: "信源", symbol: "display", isFixedVoice: false)
+        .init(id: "07", zhName: "确认", enName: "Select", symbol: "circle.inset.filled"),
+        .init(id: "06", zhName: "方向右", enName: "Right", symbol: "arrow.right"),
+        .init(id: "0C", zhName: "音量＋", enName: "Vol +", symbol: "speaker.wave.3.fill"),
+        .init(id: "0D", zhName: "音量－", enName: "Vol −", symbol: "speaker.wave.1.fill"),
+        .init(id: "09", zhName: "语音键", enName: "Voice", symbol: "mic.fill"),
+        .init(id: "08", zhName: "静音", enName: "Mute", symbol: "speaker.slash.fill"),
+        .init(id: "0F", zhName: "Netflix", enName: "Netflix", symbol: "film.fill"),
+        .init(id: "11", zhName: "信源", enName: "Input", symbol: "display")
     ]
 
     private static func normalizeButtonID(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
-        return raw.lowercased() == "voice" ? "voice" : raw.uppercased()
+        return raw.lowercased() == "voice" ? "09" : raw.uppercased()
     }
 
     init(model: AppModel) {
@@ -72,10 +79,13 @@ struct ButtonMappingsView: View {
         VStack(spacing: 0) {
             PageScaffold(
                 scrollable: false,
-                padding: EdgeInsets(top: 18, leading: DS.s24, bottom: 16, trailing: DS.s24)
+                padding: EdgeInsets(top: 14, leading: DS.s24, bottom: 12, trailing: DS.s24)
             ) {
-                VStack(alignment: .leading, spacing: DS.s12) {
+                VStack(alignment: .leading, spacing: 10) {
                     topControlBar
+                    if model.isJieLi011BRemote {
+                        jieli011BNoticeBar
+                    }
                     mappingWorkbench
                     Spacer(minLength: 0)
                 }
@@ -89,6 +99,7 @@ struct ButtonMappingsView: View {
         .background(DS.windowBackground)
         .animation(DS.stateAnimation, value: hasUnsavedChanges)
         .onAppear {
+            installedAppPresets = AppPresetCatalog.installedPresets()
             if let id = Self.normalizeButtonID(model.lastPressedButtonID) {
                 selectedButtonID = id
             }
@@ -132,35 +143,62 @@ struct ButtonMappingsView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 236)
-            .help("每个按键可同时配置单击、双击与长按动作，互不冲突")
+            .frame(width: L10n.isEnglish ? 256 : 236)
+            .help(L10n.t("每个按键可同时配置单击、双击与长按动作，互不冲突", "Each button supports independent tap, double-tap, and hold actions"))
 
             Spacer(minLength: DS.s12)
 
-            HStack(spacing: DS.s8) {
-                Text("左右键切换应用")
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Toggle("", isOn: $draft.appSwitcherNavigation)
-                    .labelsHidden()
-                    .toggleStyle(.kkSwitch)
-                    .accessibilityLabel("左右键切换应用")
-            }
-            .help("开启后方向左/右直接切换应用")
-
-            if draft != .defaults {
-                Button("恢复默认") {
+            if draft != model.defaultMappingsForActiveProfile {
+                Button(L10n.t("恢复默认", "Reset Defaults")) {
                     withAnimation(DS.stateAnimation) {
-                        draft = .defaults
+                        draft = model.defaultMappingsForActiveProfile
                     }
                 }
                 .controlSize(.small)
                 .fixedSize(horizontal: true, vertical: false)
-                .help("恢复所有按键为默认映射")
+                .help(L10n.t("恢复所有按键为默认映射", "Reset all buttons to default mappings"))
             }
         }
         .frame(minHeight: 32)
+    }
+
+    private var jieli011BNoticeBar: some View {
+        let isPhysicalVoiceActive = draft.buttons["09"]?.target == "toggleVoiceRecording"
+        let tint: Color = isPhysicalVoiceActive ? .orange : .accentColor
+        let icon = isPhysicalVoiceActive ? "exclamationmark.triangle.fill" : "bolt.fill"
+        let message = isPhysicalVoiceActive
+            ? L10n.t(
+                "注意：0x011B 实体「语音键」单击有约 1.6 秒固件延迟，建议使用「确认键」收音（0.38s）。",
+                "Warning: 0x011B's physical Voice button has a ~1.6s firmware tap delay. Select (0.38s) is recommended."
+            )
+            : L10n.t(
+                "0x011B 默认由「确认键」极速收音（0.38s），原「语音键」改为发送 Enter；仅对本型号生效，不影响旧款遥控器。",
+                "0x011B defaults to Select for fast 0.38s voice input and Voice for Enter. Older remotes are unaffected."
+            )
+
+        return HStack(spacing: DS.s8) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(isPhysicalVoiceActive ? .primary : .secondary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
+                .fill(tint.opacity(isPhysicalVoiceActive ? 0.11 : 0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
+                .strokeBorder(tint.opacity(isPhysicalVoiceActive ? 0.32 : 0.22), lineWidth: 1)
+        )
     }
 
     // MARK: - Standard Three-Column Workbench
@@ -239,69 +277,19 @@ struct ButtonMappingsView: View {
 
     @ViewBuilder
     private func buttonRowCard(for item: ButtonMeta, side: ColumnSide) -> some View {
-        if item.isFixedVoice {
-            voiceFixedCard(for: item, side: side)
-        } else {
-            configurableButtonCard(for: item, side: side)
-        }
-    }
-
-    private func voiceFixedCard(for item: ButtonMeta, side: ColumnSide) -> some View {
-        let isSelected = (selectedButtonID == item.id)
-
-        return Card(padding: 8, isHighlighted: isSelected) {
-            HStack(spacing: 8) {
-                iconBadge(symbol: item.symbol, isSelected: isSelected)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(item.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text("固定")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? Color.accentColor.opacity(0.14) : DS.subtleFill)
-                            )
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    Text("短按切换 · 长按松开结束")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .frame(height: 28)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(DS.stateAnimation) {
-                    selectedButtonID = item.id
-                }
-            }
-        }
-        .anchorPreference(key: MappingAnchorPrefKey.self, value: .bounds) { bounds in
-            [.init(kind: .cardBounds, id: item.id, side: side, bounds: bounds)]
-        }
+        configurableButtonCard(for: item, side: side)
     }
 
     private func gestureTabTitle(for gesture: EditingGesture) -> String {
         switch gesture {
         case .singleTap:
-            return "单击"
+            return L10n.t("单击", "Tap")
         case .doubleTap:
             let count = draft.doubleTapButtons.values.filter { $0.target != "none" }.count
-            return count > 0 ? "双击 · \(count)" : "双击"
+            return count > 0 ? L10n.f("双击 · %d", "Double · %d", count) : L10n.t("双击", "Double")
         case .longPress:
             let count = draft.longPressButtons.values.filter { $0.target != "none" }.count
-            return count > 0 ? "长按 · \(count)" : "长按"
+            return count > 0 ? L10n.f("长按 · %d", "Hold · %d", count) : L10n.t("长按", "Hold")
         }
     }
 
@@ -338,28 +326,26 @@ struct ButtonMappingsView: View {
     private func otherConfiguredGestureBadges(for id: String) -> [(short: String, full: String)] {
         var badges: [(String, String)] = []
         if editingGesture != .singleTap, let act = draft.buttons[id], act.target != "none" {
-            badges.append(("单", "已配置单击"))
+            badges.append((L10n.t("单", "1×"), L10n.t("已配置单击", "Tap action configured")))
         }
         if editingGesture != .doubleTap, let act = draft.doubleTapButtons[id], act.target != "none" {
-            badges.append(("双", "已配置双击"))
+            badges.append((L10n.t("双", "2×"), L10n.t("已配置双击", "Double-tap action configured")))
         }
         if editingGesture != .longPress, let act = draft.longPressButtons[id], act.target != "none" {
-            badges.append(("长", "已配置长按"))
+            badges.append((L10n.t("长", "H"), L10n.t("已配置长按", "Hold action configured")))
         }
         return badges
     }
 
     private func configurableButtonCard(for item: ButtonMeta, side: ColumnSide) -> some View {
         let isSelected = (selectedButtonID == item.id)
-        let lockedBySwitcher = isSwitcherLocked(item.id)
         let currentAction = currentAction(for: item.id)
-        let appInfo = lockedBySwitcher ? nil : resolvedApplication(for: currentAction)
-        let otherBadges = lockedBySwitcher ? [] : otherConfiguredGestureBadges(for: item.id)
+        let appInfo = resolvedApplication(for: currentAction)
+        let otherBadges = otherConfiguredGestureBadges(for: item.id)
 
         return Card(
             padding: 8,
-            isHighlighted: isSelected,
-            isDisabled: lockedBySwitcher
+            isHighlighted: isSelected
         ) {
             HStack(spacing: 6) {
                 iconBadge(
@@ -371,7 +357,7 @@ struct ButtonMappingsView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.8)
                     .layoutPriority(2)
 
                 if !otherBadges.isEmpty {
@@ -386,6 +372,7 @@ struct ButtonMappingsView: View {
                                     Capsule(style: .continuous)
                                         .fill(Color.accentColor.opacity(0.13))
                                 )
+                                .fixedSize(horizontal: true, vertical: false)
                                 .help(badge.full)
                         }
                     }
@@ -400,7 +387,7 @@ struct ButtonMappingsView: View {
                         .frame(width: 15, height: 15)
                 }
 
-                actionMenu(for: item.id, lockedBySwitcher: lockedBySwitcher)
+                actionMenu(for: item.id)
             }
             .frame(height: 28)
             .contentShape(Rectangle())
@@ -410,7 +397,7 @@ struct ButtonMappingsView: View {
                 }
             }
         }
-        .help(lockedBySwitcher ? "已用于切换应用" : "\(item.name)：\(actionSummary(for: item.id))")
+        .help(L10n.f("%@：%@", "%@: %@", item.name, actionSummary(for: item.id)))
         .anchorPreference(key: MappingAnchorPrefKey.self, value: .bounds) { bounds in
             [.init(kind: .cardBounds, id: item.id, side: side, bounds: bounds)]
         }
@@ -429,34 +416,80 @@ struct ButtonMappingsView: View {
     }
 
     @ViewBuilder
-    private func actionMenu(for id: String, lockedBySwitcher: Bool) -> some View {
+    private func actionMenu(for id: String) -> some View {
         let action = currentAction(for: id)
         let desired = desiredMenuChoice(for: action)
-        let summary = lockedBySwitcher ? "切换应用" : actionSummary(for: id)
+        let summary = compactActionSummary(for: id)
         let appInfo = resolvedApplication(for: action)
 
         Menu {
-            ForEach(ActionCatalog.fixed, id: \.target) { option in
-                Button {
-                    selectMenuOption(choice: option.target, for: id)
-                } label: {
-                    if desired == option.target {
-                        Label(option.label, systemImage: "checkmark")
-                    } else {
-                        Text(option.label)
+            Button {
+                selectMenuOption(choice: "none", for: id)
+            } label: {
+                let title = ActionCatalog.label(for: "none") ?? L10n.t("不操作", "None")
+                if desired == "none" {
+                    Label(title, systemImage: "checkmark")
+                } else {
+                    Text(title)
+                }
+            }
+
+            ForEach(ActionCatalog.sections) { section in
+                Menu {
+                    ForEach(section.options, id: \.target) { option in
+                        Button {
+                            selectMenuOption(choice: option.target, for: id)
+                        } label: {
+                            if desired == option.target {
+                                Label(option.label, systemImage: "checkmark")
+                            } else {
+                                Text(option.label)
+                            }
+                        }
                     }
+                } label: {
+                    let hasSelected = section.options.contains { $0.target == desired }
+                    Label(section.title, systemImage: hasSelected ? "checkmark" : section.symbol)
                 }
             }
 
             Divider()
 
+            if !installedAppPresets.isEmpty {
+                Menu {
+                    ForEach(installedAppPresets) { preset in
+                        let presetTarget = "\(preset.prefersInputFocus ? "openAppFocus:" : "openApp:")\(preset.bundleIdentifier)"
+                        Button {
+                            selectPresetApp(preset, for: id)
+                        } label: {
+                            if action.target == presetTarget {
+                                Label(preset.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(preset.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    let hasSelectedPreset = installedAppPresets.contains { preset in
+                        action.target == "\(preset.prefersInputFocus ? "openAppFocus:" : "openApp:")\(preset.bundleIdentifier)"
+                    }
+                    Label(
+                        L10n.t("打开常用应用", "Open Popular App"),
+                        systemImage: hasSelectedPreset ? "checkmark" : "square.grid.2x2"
+                    )
+                }
+            }
+
             Button {
-                selectMenuOption(choice: customShortcutChoice, for: id)
+                selectMenuOption(choice: chooseAppChoice, for: id)
             } label: {
-                let title = desired == customShortcutChoice
-                    ? "快捷键：\(ShortcutDefinition.displayString(forEncoded: action.target))"
-                    : "自定义快捷键…"
-                if desired == customShortcutChoice {
+                let appName = appInfo?.displayName ?? (action.target.components(separatedBy: ":").last ?? "")
+                let title = desired == chooseAppChoice
+                    ? (action.target.hasPrefix("openAppFocus:")
+                        ? L10n.f("应用（聚焦）：%@", "App (Focus): %@", appName)
+                        : L10n.f("应用：%@", "App: %@", appName))
+                    : L10n.t("选择其他应用…", "Choose Other App…")
+                if desired == chooseAppChoice {
                     Label(title, systemImage: "checkmark")
                 } else {
                     Text(title)
@@ -464,12 +497,12 @@ struct ButtonMappingsView: View {
             }
 
             Button {
-                selectMenuOption(choice: chooseAppChoice, for: id)
+                selectMenuOption(choice: openURLChoice, for: id)
             } label: {
-                let title = desired == chooseAppChoice
-                    ? "应用：\(appInfo?.displayName ?? (action.target.components(separatedBy: ":").last ?? ""))"
-                    : "选择应用…"
-                if desired == chooseAppChoice {
+                let title = desired == openURLChoice
+                    ? L10n.f("网址：%@", "URL: %@", urlDisplaySummary(from: action.target))
+                    : L10n.t("打开网址 / URL Scheme…", "Open URL / Scheme…")
+                if desired == openURLChoice {
                     Label(title, systemImage: "checkmark")
                 } else {
                     Text(title)
@@ -480,8 +513,8 @@ struct ButtonMappingsView: View {
                 selectMenuOption(choice: chooseFileChoice, for: id)
             } label: {
                 let title = desired == chooseFileChoice
-                    ? "文件：\(URL(fileURLWithPath: String(action.target.dropFirst("openFile:".count))).lastPathComponent)"
-                    : "选择文件…"
+                    ? L10n.f("文件：%@", "File: %@", URL(fileURLWithPath: String(action.target.dropFirst("openFile:".count))).lastPathComponent)
+                    : L10n.t("选择文件…", "Choose File…")
                 if desired == chooseFileChoice {
                     Label(title, systemImage: "checkmark")
                 } else {
@@ -492,8 +525,40 @@ struct ButtonMappingsView: View {
             Button {
                 selectMenuOption(choice: typeTextChoice, for: id)
             } label: {
-                let title = desired == typeTextChoice ? "输入文字" : "输入文字…"
+                let title = desired == typeTextChoice
+                    ? ((action.text?.isEmpty == false)
+                        ? L10n.f("输入并回车：%@", "Type & Enter: %@", action.text ?? "")
+                        : L10n.t("输入文字并回车", "Type Text & Enter"))
+                    : L10n.t("输入文字并回车…", "Type Text & Enter…")
                 if desired == typeTextChoice {
+                    Label(title, systemImage: "checkmark")
+                } else {
+                    Text(title)
+                }
+            }
+
+            Button {
+                selectMenuOption(choice: pasteTextChoice, for: id)
+            } label: {
+                let title = desired == pasteTextChoice
+                    ? ((action.text?.isEmpty == false)
+                        ? L10n.f("短语：%@", "Phrase: %@", action.text ?? "")
+                        : L10n.t("输入常用短语", "Insert Phrase"))
+                    : L10n.t("输入常用短语（不回车）…", "Insert Phrase (No Enter)…")
+                if desired == pasteTextChoice {
+                    Label(title, systemImage: "checkmark")
+                } else {
+                    Text(title)
+                }
+            }
+
+            Button {
+                selectMenuOption(choice: customShortcutChoice, for: id)
+            } label: {
+                let title = desired == customShortcutChoice
+                    ? L10n.f("快捷键：%@", "Shortcut: %@", ShortcutDefinition.displayString(forEncoded: action.target))
+                    : L10n.t("自定义快捷键…", "Custom Shortcut…")
+                if desired == customShortcutChoice {
                     Label(title, systemImage: "checkmark")
                 } else {
                     Text(title)
@@ -504,9 +569,9 @@ struct ButtonMappingsView: View {
                 selectMenuOption(choice: snapnoteChoice, for: id)
             } label: {
                 if desired == snapnoteChoice {
-                    Label("新建快速笔记", systemImage: "checkmark")
+                    Label(L10n.t("新建快速笔记", "New Quick Note"), systemImage: "checkmark")
                 } else {
-                    Text("新建快速笔记")
+                    Text(L10n.t("新建快速笔记", "New Quick Note"))
                 }
             }
         } label: {
@@ -518,8 +583,7 @@ struct ButtonMappingsView: View {
         }
         .menuStyle(.borderedButton)
         .controlSize(.small)
-        .frame(width: 124)
-        .disabled(lockedBySwitcher)
+        .frame(width: 120, alignment: .trailing)
         .simultaneousGesture(
             TapGesture().onEnded {
                 withAnimation(DS.stateAnimation) {
@@ -538,7 +602,7 @@ struct ButtonMappingsView: View {
             HStack(alignment: .center, spacing: DS.s12) {
                 HStack(spacing: DS.s8) {
                     StatusDot(tone: .warning, size: 7)
-                    Text("有未保存更改")
+                    Text(L10n.t("有未保存更改", "Unsaved changes"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -546,23 +610,23 @@ struct ButtonMappingsView: View {
 
                 Spacer(minLength: DS.s8)
 
-                Button("放弃更改") {
+                Button(L10n.t("放弃更改", "Reset")) {
                     withAnimation(DS.stateAnimation) {
                         draft = model.mappings
                     }
                 }
                 .controlSize(.regular)
                 .fixedSize(horizontal: true, vertical: false)
-                .help("放弃当前未保存的按键修改")
+                .help(L10n.t("放弃当前未保存的按键修改", "Discard unsaved button changes"))
 
-                Button("保存") {
+                Button(L10n.t("保存", "Save")) {
                     saveMappings()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
                 .fixedSize(horizontal: true, vertical: false)
                 .keyboardShortcut(.defaultAction)
-                .help("保存")
+                .help(L10n.t("保存", "Save"))
             }
             .padding(.horizontal, DS.s24)
             .padding(.vertical, 10)
@@ -654,11 +718,7 @@ struct ButtonMappingsView: View {
         }
     }
 
-    // MARK: - Action Selection & Prompts (Exact Parity with ButtonMappingsWindow.swift)
-
-    private func isSwitcherLocked(_ id: String) -> Bool {
-        draft.appSwitcherNavigation && (id == "05" || id == "06")
-    }
+    // MARK: - Action Selection & Prompts
 
     private func resolvedApplication(for action: ButtonAction) -> (displayName: String, icon: NSImage?)? {
         let target = action.target
@@ -681,6 +741,17 @@ struct ButtonMappingsView: View {
         return (bundleID, nil)
     }
 
+    private func urlDisplaySummary(from target: String) -> String {
+        let raw = String(target.dropFirst("openURL:".count))
+        for prefix in ["https://", "http://"] {
+            if raw.lowercased().hasPrefix(prefix) {
+                let stripped = String(raw.dropFirst(prefix.count))
+                return stripped.hasSuffix("/") ? String(stripped.dropLast()) : stripped
+            }
+        }
+        return raw
+    }
+
     private func desiredMenuChoice(for action: ButtonAction) -> String {
         if action.target.hasPrefix("shortcut:")
             || action.target.hasPrefix("key:")
@@ -688,10 +759,14 @@ struct ButtonMappingsView: View {
             return customShortcutChoice
         } else if action.target.hasPrefix("openApp:") || action.target.hasPrefix("openAppFocus:") {
             return chooseAppChoice
+        } else if action.target.hasPrefix("openURL:") {
+            return openURLChoice
         } else if action.target.hasPrefix("openFile:") {
             return chooseFileChoice
         } else if action.target == "typeText" {
             return typeTextChoice
+        } else if action.target == "pasteText" {
+            return pasteTextChoice
         } else if action.target == "snapnoteNewNote" {
             return snapnoteChoice
         } else {
@@ -704,35 +779,121 @@ struct ButtonMappingsView: View {
         let desired = desiredMenuChoice(for: action)
         switch desired {
         case customShortcutChoice:
-            return "快捷键：\(ShortcutDefinition.displayString(forEncoded: action.target))"
+            return L10n.f("快捷键：%@", "Shortcut: %@", ShortcutDefinition.displayString(forEncoded: action.target))
         case chooseAppChoice:
             let appName = resolvedApplication(for: action)?.displayName
                 ?? (action.target.components(separatedBy: ":").last ?? "")
-            return "应用：\(appName)"
+            if action.target.hasPrefix("openAppFocus:") {
+                return L10n.f("应用（聚焦）：%@", "App (Focus): %@", appName)
+            }
+            return L10n.f("应用：%@", "App: %@", appName)
+        case openURLChoice:
+            return L10n.f("网址：%@", "URL: %@", urlDisplaySummary(from: action.target))
         case chooseFileChoice:
-            return "文件：\(URL(fileURLWithPath: String(action.target.dropFirst("openFile:".count))).lastPathComponent)"
+            return L10n.f("文件：%@", "File: %@", URL(fileURLWithPath: String(action.target.dropFirst("openFile:".count))).lastPathComponent)
         case typeTextChoice:
-            return "输入文字"
+            if let text = action.text, !text.isEmpty {
+                return L10n.f("输入并回车：%@", "Type & Enter: %@", text)
+            }
+            return L10n.t("输入文字并回车", "Type Text & Enter")
+        case pasteTextChoice:
+            if let text = action.text, !text.isEmpty {
+                return L10n.f("短语：%@", "Phrase: %@", text)
+            }
+            return L10n.t("输入常用短语", "Insert Phrase")
         case snapnoteChoice:
-            return "新建快速笔记"
+            return L10n.t("新建快速笔记", "New Quick Note")
         default:
-            return ActionCatalog.fixed.first(where: { $0.target == action.target })?.label ?? action.target
+            return ActionCatalog.label(for: action.target) ?? action.target
+        }
+    }
+
+    private func compactActionSummary(for id: String) -> String {
+        let full = actionSummary(for: id)
+        let action = currentAction(for: id)
+        let desired = desiredMenuChoice(for: action)
+        if desired == chooseAppChoice {
+            let appName = resolvedApplication(for: action)?.displayName
+                ?? (action.target.components(separatedBy: ":").last ?? "")
+            if action.target.hasPrefix("openAppFocus:") {
+                return L10n.f("%@（聚焦）", "%@ (Focus)", appName)
+            }
+            return appName
+        }
+        if desired == openURLChoice {
+            return L10n.f("网址：%@", "URL: %@", urlDisplaySummary(from: action.target))
+        }
+        if desired == pasteTextChoice {
+            if let text = action.text, !text.isEmpty {
+                return L10n.f("短语：%@", "Phrase: %@", text)
+            }
+            return L10n.t("短语", "Phrase")
+        }
+        if L10n.isEnglish,
+           desired == action.target,
+           let range = full.range(of: " ("),
+           full.hasSuffix(")") {
+            return String(full[..<range.lowerBound])
+        }
+        return full
+    }
+
+    private func selectPresetApp(_ preset: ResolvedAppPreset, for id: String) {
+        selectedButtonID = id
+        let target = "\(preset.prefersInputFocus ? "openAppFocus:" : "openApp:")\(preset.bundleIdentifier)"
+        let replacement = ButtonAction(target: target)
+        if ActionCatalog.isValid(replacement) {
+            setAction(replacement, for: id)
         }
     }
 
     private func selectMenuOption(choice: String, for id: String) {
         selectedButtonID = id
         let existing = currentAction(for: id)
+
+        if model.isJieLi011BRemote && id == "09" && choice == "toggleVoiceRecording" {
+            if existing.target != "toggleVoiceRecording" {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = L10n.t("确定将收音改回「语音键」吗？", "Use Physical Voice Button on 0x011B?")
+                alert.informativeText = L10n.t(
+                    "该型号（0x011B）芯片固件在单击实体「语音键」时会强制等待约 1.3–1.7 秒才开启麦克风；而使用「确认键」或其他按键仅需约 0.38 秒。\n\n若仍改回语音键，且「确认键」当前为收音，将自动把「确认键」恢复为「发送 Enter」。",
+                    "On 0x011B firmware, single-tapping the physical Voice button waits ~1.3–1.7s before opening the mic, whereas Select takes ~0.38s.\n\nIf you proceed while Select is set to voice, Select will be restored to Send Enter."
+                )
+                alert.addButton(withTitle: L10n.t("保持确认键收音（推荐）", "Keep Select Button (Recommended)"))
+                alert.addButton(withTitle: L10n.t("仍改回语音键", "Use Voice Button Anyway"))
+                alert.window.appearance = AppModel.currentWindowAppearance
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    return
+                }
+            }
+            let voiceAction = ButtonAction(target: "toggleVoiceRecording")
+            if ActionCatalog.isValid(voiceAction) {
+                setAction(voiceAction, for: id)
+                if editingGesture == .singleTap && draft.buttons["07"]?.target == "toggleVoiceRecording" {
+                    draft.buttons["07"] = ButtonAction(target: "sendEnter")
+                }
+            }
+            return
+        }
+
         var replacement: ButtonAction?
         switch choice {
         case customShortcutChoice:
             replacement = promptShortcut(previous: existing)
         case chooseAppChoice:
             replacement = promptApplication()
+        case openURLChoice:
+            let previousURL = existing.target.hasPrefix("openURL:")
+                ? String(existing.target.dropFirst("openURL:".count))
+                : nil
+            replacement = promptURL(previous: previousURL)
         case chooseFileChoice:
             replacement = promptFile()
         case typeTextChoice:
-            replacement = promptText(previous: existing.text)
+            replacement = promptText(previous: existing.target == "typeText" ? existing.text : nil)
+        case pasteTextChoice:
+            replacement = promptPasteText(previous: existing.target == "pasteText" ? existing.text : nil)
         case snapnoteChoice:
             replacement = ButtonAction(target: "snapnoteNewNote")
         default:
@@ -757,7 +918,7 @@ struct ButtonMappingsView: View {
 
     private func promptShortcut(previous: ButtonAction?) -> ButtonAction? {
         guard model.canCaptureShortcut else {
-            showError("断开遥控器后可录制快捷键")
+            showError(L10n.t("断开遥控器后可录制快捷键", "Disconnect the remote before recording a shortcut"))
             return nil
         }
         let definition = previous.flatMap { action -> ShortcutDefinition? in
@@ -770,7 +931,7 @@ struct ButtonMappingsView: View {
 
     private func promptApplication() -> ButtonAction? {
         let panel = NSOpenPanel()
-        panel.message = "选择应用"
+        panel.message = L10n.t("选择应用", "Choose Application")
         panel.allowedContentTypes = [.applicationBundle]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -779,21 +940,49 @@ struct ButtonMappingsView: View {
         guard panel.runModal() == .OK,
               let url = panel.url,
               let id = Bundle(url: url)?.bundleIdentifier else { return nil }
-        var focus = false
-        if ["com.openai.codex", "com.openai.chatgpt"].contains(id) {
-            let alert = NSAlert()
-            alert.messageText = "打开后自动聚焦输入框？"
-            alert.addButton(withTitle: "聚焦")
-            alert.addButton(withTitle: "仅打开")
-            alert.window.appearance = AppModel.currentWindowAppearance
-            focus = alert.runModal() == .alertFirstButtonReturn
-        }
+        let alert = NSAlert()
+        alert.messageText = L10n.t("打开后自动定位输入框？", "Auto-focus the input box after opening?")
+        alert.informativeText = L10n.t(
+            "通过系统辅助功能直接定位输入框，无需配置聚焦快捷键。",
+            "Uses macOS Accessibility to focus the input box directly without a shortcut."
+        )
+        alert.addButton(withTitle: L10n.t("打开并聚焦输入框", "Open and Focus Input"))
+        alert.addButton(withTitle: L10n.t("仅打开应用", "Open App Only"))
+        alert.window.appearance = AppModel.currentWindowAppearance
+        let focus = alert.runModal() == .alertFirstButtonReturn
         return ButtonAction(target: "\(focus ? "openAppFocus:" : "openApp:")\(id)")
+    }
+
+    private func promptURL(previous: String?) -> ButtonAction? {
+        let alert = NSAlert()
+        alert.messageText = L10n.t("打开网址 / URL Scheme", "Open URL / URL Scheme")
+        alert.informativeText = L10n.t(
+            "支持 https:// 网页链接或 raycast://、obsidian:// 等应用 Scheme。",
+            "Supports https:// web links and app URL schemes such as raycast:// or obsidian://."
+        )
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        let field = NSTextField(string: previous ?? "")
+        field.placeholderString = "https://... / raycast://..."
+        field.frame = NSRect(x: 0, y: 0, width: 360, height: 24)
+        alert.accessoryView = field
+        alert.window.appearance = AppModel.currentWindowAppearance
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let action = ButtonAction(target: "openURL:\(trimmed)")
+        guard ActionCatalog.isValid(action) else {
+            showError(L10n.t(
+                "请输入有效的网址或 URL Scheme（需包含如 https:// 或 raycast:// 前缀）",
+                "Enter a valid URL or URL Scheme including its prefix (e.g. https:// or raycast://)"
+            ))
+            return nil
+        }
+        return action
     }
 
     private func promptFile() -> ButtonAction? {
         let panel = NSOpenPanel()
-        panel.message = "选择文件"
+        panel.message = L10n.t("选择文件", "Choose File")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -804,10 +993,10 @@ struct ButtonMappingsView: View {
 
     private func promptText(previous: String?) -> ButtonAction? {
         let alert = NSAlert()
-        alert.messageText = "输入文字并发送 Enter"
+        alert.messageText = L10n.t("输入文字并发送 Enter", "Type Text and Press Enter")
         alert.informativeText = ""
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         let field = NSTextField(string: previous ?? "")
         field.frame = NSRect(x: 0, y: 0, width: 360, height: 24)
         alert.accessoryView = field
@@ -815,7 +1004,30 @@ struct ButtonMappingsView: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let action = ButtonAction(target: "typeText", text: field.stringValue)
         guard ActionCatalog.isValid(action) else {
-            showError("限 128 字内单行文字")
+            showError(L10n.t("限 128 字内单行文字", "Single-line text up to 128 characters only"))
+            return nil
+        }
+        return action
+    }
+
+    private func promptPasteText(previous: String?) -> ButtonAction? {
+        let alert = NSAlert()
+        alert.messageText = L10n.t("输入常用短语（不回车）", "Insert Phrase (No Enter)")
+        alert.informativeText = L10n.t(
+            "按下遥控器按键时直接输入文字，不自动发送回车。",
+            "Inserts the text when pressed without sending Enter."
+        )
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        let field = NSTextField(string: previous ?? "")
+        field.placeholderString = L10n.t("例如：请帮我总结上面的内容", "e.g. Please summarize the above")
+        field.frame = NSRect(x: 0, y: 0, width: 360, height: 24)
+        alert.accessoryView = field
+        alert.window.appearance = AppModel.currentWindowAppearance
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let action = ButtonAction(target: "pasteText", text: field.stringValue)
+        guard ActionCatalog.isValid(action) else {
+            showError(L10n.t("限 128 字内单行文字", "Single-line text up to 128 characters only"))
             return nil
         }
         return action

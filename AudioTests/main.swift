@@ -209,6 +209,17 @@ do {
     expect(source2 == .remote, "session 2 uses remote")
     expect(inputDriver.startedUID == nil, "Mac mic never opened during remote session")
     expect(router.receiveRemotePCM(pcm([16384, 16384])), "remote PCM accepted during remote session")
+    // Pre-roll hold keeps samples buffered until the deadline expires, then drains them intact.
+    let holdBuffer = RemotePCMBuffer(capacityFrames: 480)
+    let holdSession = UUID()
+    holdBuffer.start(session: holdSession)
+    expect(holdBuffer.appendPCM16LE(pcm([16384, 16384]), session: holdSession), "holdBuffer accepts PCM")
+    holdBuffer.holdRender(until: ProcessInfo.processInfo.systemUptime + 0.05)
+    let silentWhileHeld = holdBuffer.render(frameCount: 6, session: holdSession)
+    expect(silentWhileHeld.allSatisfy { $0 == 0 }, "render stays silent during pre-roll hold")
+    Thread.sleep(forTimeInterval: 0.06)
+    let drainedAfterHold = holdBuffer.render(frameCount: 6, session: holdSession)
+    expect(drainedAfterHold.contains { abs($0) > 0.1 }, "buffered PCM drains intact after hold expires")
     _ = router.endSession(session: s2)
 
     // Permission denied -> throws clear Chinese error and never opens devices.
