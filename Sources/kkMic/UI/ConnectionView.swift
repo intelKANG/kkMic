@@ -5,7 +5,6 @@ import VoiceSessions
 struct ConnectionView: View {
     @ObservedObject var model: AppModel
     @State private var showBatteryInfoPopover: Bool = false
-    @State private var showVoiceKeyInfoPopover: Bool = false
     @State private var isBtleRecoveryExpanded: Bool = false
 
     private var controlColumnWidth: CGFloat {
@@ -49,7 +48,9 @@ struct ConnectionView: View {
                         pairingGuideBar
                     }
                     voiceSettingsCard
-                    btleLogRecoveryCard
+                    if model.shouldShowBtleLogRecoveryCard {
+                        btleLogRecoveryCard
+                    }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -76,6 +77,11 @@ struct ConnectionView: View {
                 withAnimation(DS.stateAnimation) {
                     isBtleRecoveryExpanded = true
                 }
+            }
+        }
+        .onChange(of: model.shouldShowBtleLogRecoveryCard) { visible in
+            if visible {
+                isBtleRecoveryExpanded = shouldAutoExpandBtleRecovery
             }
         }
         .sheet(isPresented: $model.showIMEOnboardingGuide) {
@@ -194,7 +200,7 @@ struct ConnectionView: View {
                     )
                     .padding(.vertical, 6)
                 }
-                .frame(height: 188)
+                .frame(height: 198)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .animation(DS.stateAnimation, value: model.isRecording)
 
@@ -207,7 +213,49 @@ struct ConnectionView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    if let badge = model.remoteBatchBadgeText {
+                    if model.connectedRemotes.count >= 2 {
+                        let labelCounts = Dictionary(grouping: model.connectedRemotes, by: \.shortLabel).mapValues(\.count)
+                        HStack(spacing: 6) {
+                            ForEach(Array(model.connectedRemotes.enumerated()), id: \.element.id) { index, remote in
+                                let isActive = (remote.uuid == model.connectedPeripheralUUID)
+                                    || (model.connectedPeripheralUUID == nil && index == 0)
+                                let baseLabel = remote.shortLabel
+                                let pillLabel = (labelCounts[baseLabel] ?? 0) > 1
+                                    ? "\(baseLabel) #\(index + 1)"
+                                    : baseLabel
+                                Button {
+                                    model.selectActiveRemote(remote.uuid)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill((remote.voiceChannelReady && remote.hidConnected) ? Color.green : Color.orange)
+                                            .frame(width: 5, height: 5)
+                                        Text(pillLabel)
+                                            .font(.caption2.monospaced().weight(isActive ? .semibold : .regular))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                    }
+                                    .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(isActive ? Color.accentColor.opacity(0.14) : DS.subtleFill)
+                                    )
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(
+                                                isActive ? Color.accentColor.opacity(0.45) : DS.border,
+                                                lineWidth: 1
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.isRecording)
+                                .help(remote.displayTitle)
+                            }
+                        }
+                    } else if let badge = model.remoteBatchBadgeText {
                         Text(badge)
                             .font(.caption2.monospaced().weight(.medium))
                             .foregroundStyle(.secondary)
@@ -264,8 +312,6 @@ struct ConnectionView: View {
                     )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-
-                voiceKeyQuickRow
 
                 if !model.isSessionActive {
                     Button {
@@ -527,119 +573,6 @@ struct ConnectionView: View {
         }
         .frame(minHeight: 20)
         .help(helpText)
-    }
-
-    private var voiceKeyQuickRow: some View {
-        let is011B = model.isJieLi011BRemote
-        let is011BPhysicalVoiceWarning = is011B && model.isPhysicalVoiceKeyMappedToVoice
-        let isUnassigned = (model.primaryVoiceButtonName == nil)
-        let accent: Color = (is011BPhysicalVoiceWarning || isUnassigned) ? .orange : .accentColor
-
-        return HStack(spacing: 6) {
-            Image(systemName: (is011BPhysicalVoiceWarning || isUnassigned) ? "exclamationmark.triangle.fill" : "mic.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(accent)
-
-            if let btn = model.primaryVoiceButtonName {
-                Text(L10n.f("收音键：%@", "Voice: %@", btn))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            } else {
-                Text(L10n.t("收音键：未绑定", "Voice: None"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
-            }
-
-            if is011B {
-                let tagText = is011BPhysicalVoiceWarning
-                    ? L10n.t("1.6s 延迟", "1.6s delay")
-                    : "0.38s"
-                Text(tagText)
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(accent.opacity(0.14))
-                    )
-                    .fixedSize()
-
-                Button {
-                    showVoiceKeyInfoPopover.toggle()
-                } label: {
-                    Image(systemName: "questionmark.circle")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    showVoiceKeyInfoPopover = hovering
-                }
-                .help(L10n.t("查看 0x011B 收音键说明", "About 0x011B voice button"))
-                .popover(isPresented: $showVoiceKeyInfoPopover, arrowEdge: .trailing) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: is011BPhysicalVoiceWarning ? "exclamationmark.triangle.fill" : "bolt.fill")
-                                .foregroundStyle(accent)
-                            Text(L10n.t("0x011B 收音键说明", "About 0x011B Voice Key"))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L10n.t(
-                                "• 该批次实体语音键单击存在约 1.6 秒固件延迟",
-                                "• This batch's physical Voice button has a ~1.6s firmware tap delay"
-                            ))
-                            Text(L10n.t(
-                                "• 已默认将中间「确认」设为收音键（约 0.38 秒响应），原语音键改为发送 Enter",
-                                "• Select is defaulted to voice input (~0.38s) and Voice is set to Send Enter"
-                            ))
-                            Text(L10n.t(
-                                "• 按键方案按型号独立保存，不影响旧款遥控器",
-                                "• Saved per remote profile without affecting older remotes"
-                            ))
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(12)
-                    .frame(width: L10n.isEnglish ? 290 : 268, alignment: .leading)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                model.requestSelectTab(.mappings)
-            } label: {
-                HStack(spacing: 2) {
-                    Text(isUnassigned ? L10n.t("设置", "Set") : L10n.t("改键", "Remap"))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help(L10n.t("前往「按键」页自定义收音键", "Customize remote buttons"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
-                .fill((is011BPhysicalVoiceWarning || isUnassigned) ? Color.orange.opacity(0.10) : DS.subtleFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.controlRadius, style: .continuous)
-                .strokeBorder((is011BPhysicalVoiceWarning || isUnassigned) ? Color.orange.opacity(0.28) : DS.border, lineWidth: 1)
-        )
     }
 
     private var audioSourceHeaderLabel: String {
@@ -922,63 +855,11 @@ struct ConnectionView: View {
 
     private var shortcutTriggerModeSubtitle: String {
         switch model.shortcutTriggerMode {
-        case .auto:
-            if model.effectiveShortcutDeliveryMode == .hold {
-                return L10n.t("已自动匹配微信输入法「按住说话」", "Matched WeType Hold-to-Talk")
-            }
-            if model.weTypeDiagnostic?.isWeTypeRunning == true {
-                return L10n.t(
-                    "已匹配「单击切换」（改设按住说话更快）",
-                    "Matched Tap-to-Toggle (Hold is faster)"
-                )
-            }
-            return L10n.t("自动匹配输入法触发模式", "Matches dictation app automatically")
         case .toggle:
             return L10n.t("按一次开始，再按一次结束", "Tap to start and tap again to stop")
         case .hold:
             return L10n.t("收音期间持续按住热键，松开结束", "Holds shortcut while recording")
         }
-    }
-
-    private func weTypeDiagnosticBanner(_ diagnostic: WeTypeDiagnostic) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundStyle(.orange)
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.t("微信输入法配置提示", "WeType Configuration Check"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-
-                ForEach(diagnostic.warnings) { warning in
-                    Text("• \(warning.message)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer(minLength: DS.s8)
-
-            Button(L10n.t("重新检测", "Recheck")) {
-                model.refreshWeTypeDiagnostic()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize()
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.11))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
-        )
     }
 
     private var voiceSettingsCard: some View {
@@ -1078,12 +959,6 @@ struct ConnectionView: View {
                     .menuStyle(.borderedButton)
                     .frame(width: controlColumnWidth, alignment: .trailing)
                     .disabled(model.isControlsLocked)
-                }
-
-                if let diagnostic = model.weTypeDiagnostic,
-                   diagnostic.isWeTypeRunning,
-                   !diagnostic.warnings.isEmpty {
-                    weTypeDiagnosticBanner(diagnostic)
                 }
 
                 CardDivider()
@@ -1247,28 +1122,15 @@ struct ConnectionView: View {
     }
 
     private var voiceSettingsFooterBar: some View {
-        let weTypeReady = (
-            model.weTypeDiagnostic?.isWeTypeRunning == true
-            && model.weTypeDiagnostic?.warnings.isEmpty == true
-            && model.isVirtualMicAvailable
-        )
-        let modeSummary = model.effectiveShortcutDeliveryMode == .hold
-            ? L10n.t("按住说话", "Hold to Talk")
-            : L10n.t("单击切换", "Tap to Toggle")
-
-        return HStack(alignment: .center, spacing: 8) {
-            Image(systemName: weTypeReady ? "checkmark.circle.fill" : "info.circle.fill")
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "info.circle.fill")
                 .font(.caption)
-                .foregroundStyle(weTypeReady ? Color.green : Color.accentColor)
+                .foregroundStyle(Color.accentColor)
 
-            Text(
-                weTypeReady
-                    ? L10n.f("微信输入法已就绪 · 麦克风 kkMic · %@", "WeType ready · Mic kkMic · %@", modeSummary)
-                    : L10n.t(
-                        "在语音输入法中将麦克风设为 kkMic，并核对快捷键一致",
-                        "Set your dictation app's microphone to kkMic and match the shortcut"
-                    )
-            )
+            Text(L10n.t(
+                "在语音输入法中将麦克风设为 kkMic，并保持快捷键一致",
+                "Set your dictation app's microphone to kkMic and match the shortcut"
+            ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -1595,41 +1457,64 @@ struct ConnectionView: View {
 
                         Spacer(minLength: 4)
 
-                        if model.btleProfileStatus != .installed {
-                            Button(L10n.t("安装描述文件", "Install Profile")) {
-                                model.installBluetoothLoggingProfile()
+                        if model.isBtleProfileRemoving {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(L10n.t("移除中…", "Removing…"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .fixedSize()
-                        }
-
-                        Button(L10n.t("设备管理", "Device Mgmt")) {
-                            model.openBluetoothDeviceManagementSettings()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-
-                        Button(L10n.t("重新检测", "Recheck")) {
-                            if model.btlePrivateDataRedacted {
-                                model.recheckAfterPrivateDataRedaction()
-                            } else {
-                                model.refreshBluetoothLoggingProfileStatus()
+                        } else {
+                            if !model.isKkMicBtleProfileInstalled {
+                                if model.btleProfileStatus != .installed {
+                                    Button(L10n.t("安装描述文件", "Install Profile")) {
+                                        model.installBluetoothLoggingProfile()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                } else {
+                                    Button(L10n.t("安装描述文件", "Install Profile")) {
+                                        model.installBluetoothLoggingProfile()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                }
                             }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-                        .disabled(model.isCheckingBtleProfile)
 
-                        if model.btleProfileStatus == .installed {
-                            Button(L10n.t("重装描述文件", "Reinstall")) {
-                                model.installBluetoothLoggingProfile()
+                            Button(L10n.t("设备管理", "Device Mgmt")) {
+                                model.openBluetoothDeviceManagementSettings()
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .fixedSize()
+
+                            Button(L10n.t("重新检测", "Recheck")) {
+                                if model.btlePrivateDataRedacted {
+                                    model.recheckAfterPrivateDataRedaction()
+                                } else {
+                                    model.refreshBluetoothLoggingProfileStatus()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(model.isCheckingBtleProfile)
+
+                            if model.isKkMicBtleProfileInstalled {
+                                Button(role: .destructive) {
+                                    model.promptRemoveBluetoothLoggingProfile()
+                                } label: {
+                                    Text(L10n.t("移除描述文件", "Remove Profile"))
+                                        .foregroundStyle(.red)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .fixedSize()
+                                .disabled(model.isControlsLocked || model.isDriverInstalling)
+                            }
                         }
                     }
                 }
@@ -1780,7 +1665,7 @@ private struct IMEOnboardingGuideSheet: View {
                         )
                         appRuleRow(
                             app: "微信输入法",
-                            rule: "语音输入 → 推荐使用「按住说话」（响应更快，kkMic 自动适配），或使用「启动语音输入」，保持全局生效开启。"
+                            rule: "语音输入 → 开启「快捷键全局生效」；若设为「按住说话」，将「热键触发方式」选为「按住说话」。"
                         )
                         appRuleRow(
                             app: "Vokie",

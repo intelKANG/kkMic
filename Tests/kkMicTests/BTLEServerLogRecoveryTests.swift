@@ -744,6 +744,65 @@ final class BTLEServerLogRecoveryTests: XCTestCase {
         XCTAssertTrue(exited, "Expected child \(pid) to be terminated on deinit without SIGTRAP")
     }
 
+    func testMultiTargetSimultaneousRecoveryFor011BAndReport1AndMixedNativeIsolation() {
+        let uuid011B = UUID(uuidString: "690F292C-5D2F-EACA-C5A0-667766094BA7")!
+        let uuid267 = UUID(uuidString: "42A28F52-48BA-2379-FDBF-0FA6B612ED58")!
+
+        var correlator = BTLEServerReportCorrelator()
+        correlator.updateTargets([
+            BTLERecoveryTarget(peripheralUUID: uuid011B, layout: .consumerReport2, nativeSingleKeyConfirmed: false),
+            BTLERecoveryTarget(peripheralUUID: uuid267, layout: .indexedReport1, nativeSingleKeyConfirmed: false)
+        ])
+
+        // 1) Sequential presses on 0x011B (Report 2, Consumer 0x0043 -> "04" Down) and FW 26.7 (Report 1, 0x03 -> "03" Up)
+        let t0 = baseTime
+        XCTAssertEqual(correlator.process(.gattDispatch(peripheralUUID: uuid011B, timestamp: t0)), .none)
+        let down011B = correlator.process(.inputReport(reportID: 2, payload: Data([0x43, 0x00]), timestamp: t0.addingTimeInterval(0.010)))
+        XCTAssertEqual(down011B, .buttonEvents([
+            BTLERecoveredButtonEvent(buttonID: "04", isDown: true, reportID: 2, peripheralUUID: uuid011B, timestamp: t0.addingTimeInterval(0.010))
+        ]))
+
+        let t1 = t0.addingTimeInterval(0.200)
+        XCTAssertEqual(correlator.process(.gattDispatch(peripheralUUID: uuid267, timestamp: t1)), .none)
+        let down267 = correlator.process(.inputReport(reportID: 1, payload: Data([0x03]), timestamp: t1.addingTimeInterval(0.010)))
+        XCTAssertEqual(down267, .buttonEvents([
+            BTLERecoveredButtonEvent(buttonID: "03", isDown: true, reportID: 1, peripheralUUID: uuid267, timestamp: t1.addingTimeInterval(0.010))
+        ]))
+
+        // Release both independently
+        let t2 = t0.addingTimeInterval(0.400)
+        _ = correlator.process(.gattDispatch(peripheralUUID: uuid011B, timestamp: t2))
+        let release011B = correlator.process(.inputReport(reportID: 2, payload: Data([0x00, 0x00]), timestamp: t2.addingTimeInterval(0.010)))
+        XCTAssertEqual(release011B, .buttonEvents([
+            BTLERecoveredButtonEvent(buttonID: "04", isDown: false, reportID: 2, peripheralUUID: uuid011B, timestamp: t2.addingTimeInterval(0.010))
+        ]))
+
+        let t3 = t0.addingTimeInterval(0.600)
+        _ = correlator.process(.gattDispatch(peripheralUUID: uuid267, timestamp: t3))
+        let release267 = correlator.process(.inputReport(reportID: 1, payload: Data([0x00]), timestamp: t3.addingTimeInterval(0.010)))
+        XCTAssertEqual(release267, .buttonEvents([
+            BTLERecoveredButtonEvent(buttonID: "03", isDown: false, reportID: 1, peripheralUUID: uuid267, timestamp: t3.addingTimeInterval(0.010))
+        ]))
+
+        // 2) Confirm native HID on uuid267 -> uuid267 reports are dropped, while uuid011B keeps recovering!
+        correlator.updateTargets([
+            BTLERecoveryTarget(peripheralUUID: uuid011B, layout: .consumerReport2, nativeSingleKeyConfirmed: false),
+            BTLERecoveryTarget(peripheralUUID: uuid267, layout: .indexedReport1, nativeSingleKeyConfirmed: true)
+        ])
+
+        let t4 = t0.addingTimeInterval(1.000)
+        _ = correlator.process(.gattDispatch(peripheralUUID: uuid267, timestamp: t4))
+        let dropped267 = correlator.process(.inputReport(reportID: 1, payload: Data([0x03]), timestamp: t4.addingTimeInterval(0.010)))
+        XCTAssertEqual(dropped267, .none, "Native-confirmed target must not emit BTLE log events")
+
+        let t5 = t0.addingTimeInterval(1.250)
+        _ = correlator.process(.gattDispatch(peripheralUUID: uuid011B, timestamp: t5))
+        let kept011B = correlator.process(.inputReport(reportID: 2, payload: Data([0x41, 0x00]), timestamp: t5.addingTimeInterval(0.010)))
+        XCTAssertEqual(kept011B, .buttonEvents([
+            BTLERecoveredButtonEvent(buttonID: "07", isDown: true, reportID: 2, peripheralUUID: uuid011B, timestamp: t5.addingTimeInterval(0.010))
+        ]))
+    }
+
     // MARK: - Helpers
 
     private func makeNDJSON(

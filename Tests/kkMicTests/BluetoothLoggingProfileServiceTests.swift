@@ -327,6 +327,148 @@ final class BluetoothLoggingProfileServiceTests: XCTestCase {
         XCTAssertTrue(capResult.exceededLimit)
     }
 
+    func testInspectDistinguishesOwnProfileFromThirdPartyBluetoothProfile() throws {
+        let loggingPayload: [String: Any] = [
+            "Subsystems": [
+                "com.apple.bluetooth": [
+                    "DEFAULT-OPTIONS": [
+                        "Enable-Private-Data": true,
+                        "Level": ["Enable": "Debug"]
+                    ]
+                ]
+            ]
+        ]
+
+        let thirdPartyProfile: [String: Any] = [
+            "_name": "Remote Buddy — G9N9N Bluetooth Logging",
+            "spconfigprofile_profile_identifier": "com.example.remotebuddy.bt-logging",
+            "_items": [
+                [
+                    "_name": "com.apple.system.logging",
+                    "spconfigprofile_payload_identifier": "com.example.remotebuddy.bt-logging.payload",
+                    "spconfigprofile_payload_data": loggingPayload
+                ]
+            ]
+        ]
+        let kkMicProfile: [String: Any] = [
+            "_name": "kkMic Bluetooth Logging (Short-Report Remote Compatibility)",
+            "spconfigprofile_profile_identifier": BluetoothLoggingProfileService.profilePayloadIdentifier,
+            "_items": [
+                [
+                    "_name": "com.apple.system.logging",
+                    "spconfigprofile_payload_identifier": "local.kkvoice.bluetooth-logging.payload",
+                    "spconfigprofile_payload_data": loggingPayload
+                ]
+            ]
+        ]
+
+        // Both installed (third-party listed BEFORE kkMic) -> both logging & own are installed
+        let bothPlist: [[String: Any]] = [
+            [
+                "_dataType": "SPConfigurationProfileDataType",
+                "_items": [
+                    [
+                        "_name": "spconfigprofile_section_device",
+                        "_items": [thirdPartyProfile, kkMicProfile]
+                    ]
+                ]
+            ]
+        ]
+        let bothXML = try PropertyListSerialization.data(fromPropertyList: bothPlist, format: .xml, options: 0)
+        let bothInspection = BluetoothLoggingProfileService.inspectSystemProfilerXML(bothXML)
+        XCTAssertEqual(bothInspection.loggingStatus, .installed)
+        XCTAssertEqual(bothInspection.ownProfileStatus, .installed)
+
+        // Only third-party remains after removing kkMic profile -> logging stays installed, own is notInstalled
+        let thirdPartyOnlyPlist: [[String: Any]] = [
+            [
+                "_dataType": "SPConfigurationProfileDataType",
+                "_items": [
+                    [
+                        "_name": "spconfigprofile_section_device",
+                        "_items": [thirdPartyProfile]
+                    ]
+                ]
+            ]
+        ]
+        let thirdPartyOnlyXML = try PropertyListSerialization.data(fromPropertyList: thirdPartyOnlyPlist, format: .xml, options: 0)
+        let thirdPartyInspection = BluetoothLoggingProfileService.inspectSystemProfilerXML(thirdPartyOnlyXML)
+        XCTAssertEqual(thirdPartyInspection.loggingStatus, .installed)
+        XCTAssertEqual(thirdPartyInspection.ownProfileStatus, .notInstalled)
+    }
+
+    func testRemoveOwnProfileBuildsExpectedCommandAndSkipsWhenNotInstalled() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let stagingDir = tempDir.appendingPathComponent("kkMic-Profiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try Data("<plist/>".utf8).write(to: stagingDir.appendingPathComponent(BluetoothLoggingProfileService.profileFilename))
+
+        let command = BluetoothLoggingProfileService.makeRemoveProfileShellCommand(
+            stagingDirectoryPath: stagingDir.path
+        )
+        XCTAssertTrue(command.contains("/usr/bin/profiles remove -type configuration -identifier 'local.kkvoice.bluetooth-logging' -forced"))
+        XCTAssertTrue(command.contains("/bin/rm -rf '\(stagingDir.path)'"))
+
+        let ownInstalledXML = try PropertyListSerialization.data(
+            fromPropertyList: [[
+                "_dataType": "SPConfigurationProfileDataType",
+                "_items": [[
+                    "_name": "spconfigprofile_section_device",
+                    "_items": [[
+                        "_name": "kkMic Bluetooth Logging",
+                        "spconfigprofile_profile_identifier": BluetoothLoggingProfileService.profilePayloadIdentifier,
+                        "_items": [[
+                            "_name": "com.apple.system.logging",
+                            "spconfigprofile_payload_data": [
+                                "Subsystems": [
+                                    "com.apple.bluetooth": [
+                                        "DEFAULT-OPTIONS": [
+                                            "Enable-Private-Data": true,
+                                            "Level": ["Enable": "Debug"]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]]
+                    ]]
+                ]]
+            ]],
+            format: .xml,
+            options: 0
+        )
+        let emptyXML = try PropertyListSerialization.data(
+            fromPropertyList: [["_dataType": "SPConfigurationProfileDataType", "_items": []]],
+            format: .xml,
+            options: 0
+        )
+
+        let installedBox = LockedBox<Bool>(true)
+        let privilegedCommands = LockedBox<[String]>([])
+        let service = BluetoothLoggingProfileService(
+            commandRunner: { _, _, _, _ in
+                let xml = installedBox.value ? ownInstalledXML : emptyXML
+                return BluetoothLoggingProfileCommandResult(exitCode: 0, stdout: xml)
+            },
+            stagingDirectoryURL: stagingDir,
+            privilegedCommandRunner: { cmd in
+                privilegedCommands.withLock { $0.append(cmd) }
+                installedBox.withLock { $0 = false }
+            }
+        )
+
+        let afterRemoval = try await service.removeOwnProfile()
+        XCTAssertEqual(privilegedCommands.value.count, 1)
+        XCTAssertTrue(privilegedCommands.value[0].contains("local.kkvoice.bluetooth-logging"))
+        XCTAssertEqual(afterRemoval.ownProfileStatus, .notInstalled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+
+        // Second call skips privileged command when already not installed
+        let secondInspection = try await service.removeOwnProfile()
+        XCTAssertEqual(privilegedCommands.value.count, 1)
+        XCTAssertEqual(secondInspection.ownProfileStatus, .notInstalled)
+    }
+
     // MARK: - Helpers
 
     private func makeSystemProfilerXML(payloadData: Any) throws -> Data {

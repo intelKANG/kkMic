@@ -7,6 +7,19 @@ public enum BluetoothLoggingProfileStatus: String, Equatable, Sendable {
     case unknown
 }
 
+public struct BluetoothLoggingProfileInspection: Equatable, Sendable {
+    public let loggingStatus: BluetoothLoggingProfileStatus
+    public let ownProfileStatus: BluetoothLoggingProfileStatus
+
+    public init(
+        loggingStatus: BluetoothLoggingProfileStatus,
+        ownProfileStatus: BluetoothLoggingProfileStatus
+    ) {
+        self.loggingStatus = loggingStatus
+        self.ownProfileStatus = ownProfileStatus
+    }
+}
+
 public struct BluetoothLoggingProfileCommandResult: Equatable, Sendable {
     public let exitCode: Int32
     public let stdout: Data
@@ -52,24 +65,34 @@ public final class BluetoothLoggingProfileService: Sendable {
     private let commandRunner: CommandRunner
     private let urlOpener: @Sendable (URL) -> Bool
     private let stagingDirectoryURL: URL?
+    private let privilegedCommandRunner: @Sendable (String) async throws -> Void
 
     public init(
         profileURLProvider: @escaping @Sendable () -> URL? = BluetoothLoggingProfileService.defaultBundledProfileURL,
         commandRunner: @escaping CommandRunner = BluetoothLoggingProfileService.defaultRunCommand,
         urlOpener: @escaping @Sendable (URL) -> Bool = { url in NSWorkspace.shared.open(url) },
-        stagingDirectoryURL: URL? = nil
+        stagingDirectoryURL: URL? = nil,
+        privilegedCommandRunner: @escaping @Sendable (String) async throws -> Void = DriverInstaller.runAdminShellCommand
     ) {
         self.profileURLProvider = profileURLProvider
         self.commandRunner = commandRunner
         self.urlOpener = urlOpener
         self.stagingDirectoryURL = stagingDirectoryURL
+        self.privilegedCommandRunner = privilegedCommandRunner
+    }
+
+    public var resolvedStagingDirectoryURL: URL {
+        stagingDirectoryURL ?? FileManager.default.temporaryDirectory.appendingPathComponent("kkMic-Profiles", isDirectory: true)
     }
 
     public func bundledProfileURL() -> URL? {
         profileURLProvider()
     }
 
-    public func checkStatus() async -> BluetoothLoggingProfileStatus {
+    public func inspect() async -> BluetoothLoggingProfileInspection {
+        var resolvedLogging: BluetoothLoggingProfileStatus = .unknown
+        var resolvedOwn: BluetoothLoggingProfileStatus = .unknown
+
         let primary = await commandRunner(
             "/usr/sbin/system_profiler",
             ["SPConfigurationProfileDataType", "-xml"],
@@ -77,9 +100,11 @@ public final class BluetoothLoggingProfileService: Sendable {
             Self.maxStdoutBytes
         )
         if !primary.timedOut && !primary.exceededLimit && primary.exitCode == 0 && !primary.stdout.isEmpty {
-            let status = Self.parseSystemProfilerXML(primary.stdout)
-            if status != .unknown {
-                return status
+            let inspection = Self.inspectSystemProfilerXML(primary.stdout)
+            resolvedLogging = inspection.loggingStatus
+            resolvedOwn = inspection.ownProfileStatus
+            if resolvedLogging != .unknown && resolvedOwn != .unknown {
+                return inspection
             }
         }
 
@@ -90,10 +115,55 @@ public final class BluetoothLoggingProfileService: Sendable {
             Self.maxStdoutBytes
         )
         if !fallback.timedOut && !fallback.exceededLimit && fallback.exitCode == 0 && !fallback.stdout.isEmpty {
-            return Self.parseProfilesListXML(fallback.stdout)
+            let inspection = Self.inspectProfilesListXML(fallback.stdout)
+            if resolvedLogging == .unknown {
+                resolvedLogging = inspection.loggingStatus
+            }
+            if resolvedOwn == .unknown {
+                resolvedOwn = inspection.ownProfileStatus
+            }
         }
 
-        return .unknown
+        return BluetoothLoggingProfileInspection(
+            loggingStatus: resolvedLogging,
+            ownProfileStatus: resolvedOwn
+        )
+    }
+
+    public func checkStatus() async -> BluetoothLoggingProfileStatus {
+        await inspect().loggingStatus
+    }
+
+    public static func makeRemoveProfileShellCommand(
+        identifier: String = profilePayloadIdentifier,
+        stagingDirectoryPath: String? = nil
+    ) -> String {
+        let idQuoted = DriverInstaller.shellSingleQuoted(identifier)
+        var steps: [String] = [
+            "/usr/bin/profiles remove -type configuration -identifier \(idQuoted) -forced"
+        ]
+        if let stagingDirectoryPath, !stagingDirectoryPath.isEmpty {
+            steps.append("/bin/rm -rf \(DriverInstaller.shellSingleQuoted(stagingDirectoryPath))")
+        }
+        return steps.joined(separator: " && ")
+    }
+
+    @discardableResult
+    public func removeOwnProfile() async throws -> BluetoothLoggingProfileInspection {
+        let stagingURL = resolvedStagingDirectoryURL
+        try? FileManager.default.removeItem(at: stagingURL)
+
+        let before = await inspect()
+        if before.ownProfileStatus == .notInstalled {
+            return before
+        }
+
+        let command = Self.makeRemoveProfileShellCommand(
+            identifier: Self.profilePayloadIdentifier,
+            stagingDirectoryPath: stagingURL.path
+        )
+        try await privilegedCommandRunner(command)
+        return await inspect()
     }
 
     @discardableResult
@@ -149,7 +219,7 @@ public final class BluetoothLoggingProfileService: Sendable {
 
     private func stageProfileCopyIfPossible(from sourceURL: URL) -> URL {
         let fm = FileManager.default
-        let baseDir = stagingDirectoryURL ?? fm.temporaryDirectory.appendingPathComponent("kkMic-Profiles", isDirectory: true)
+        let baseDir = resolvedStagingDirectoryURL
         do {
             try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
             let destination = baseDir.appendingPathComponent(Self.profileFilename)
@@ -174,18 +244,25 @@ public final class BluetoothLoggingProfileService: Sendable {
         case indeterminate
     }
 
-    public static func parseSystemProfilerXML(_ data: Data) -> BluetoothLoggingProfileStatus {
+    public static func inspectSystemProfilerXML(
+        _ data: Data,
+        ownIdentifier: String = profilePayloadIdentifier
+    ) -> BluetoothLoggingProfileInspection {
         guard let root = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let entries = root as? [Any] else {
-            return .unknown
+            return BluetoothLoggingProfileInspection(loggingStatus: .unknown, ownProfileStatus: .unknown)
         }
 
         var sawProfileSection = false
-        var sawIndeterminate = false
+        var sawStructureIndeterminate = false
+        var sawLoggingIndeterminate = false
+        var loggingEnabledFound = false
+        var ownProfileFound = false
+        let ownPrefix = ownIdentifier + "."
 
         for entryObj in entries {
             guard let entry = entryObj as? [String: Any] else {
-                sawIndeterminate = true
+                sawStructureIndeterminate = true
                 continue
             }
             guard (entry["_dataType"] as? String) == "SPConfigurationProfileDataType" else {
@@ -197,40 +274,50 @@ public final class BluetoothLoggingProfileService: Sendable {
                 continue
             }
             guard let scopes = rawScopes as? [Any] else {
-                sawIndeterminate = true
+                sawStructureIndeterminate = true
                 continue
             }
 
             for scopeObj in scopes {
                 guard let scope = scopeObj as? [String: Any] else {
-                    sawIndeterminate = true
+                    sawStructureIndeterminate = true
                     continue
                 }
                 guard let rawProfiles = scope["_items"] else {
                     continue
                 }
                 guard let profiles = rawProfiles as? [Any] else {
-                    sawIndeterminate = true
+                    sawStructureIndeterminate = true
                     continue
                 }
 
                 for profileObj in profiles {
                     guard let profile = profileObj as? [String: Any] else {
-                        sawIndeterminate = true
+                        sawStructureIndeterminate = true
                         continue
                     }
+
+                    if let profileID = profile["spconfigprofile_profile_identifier"] as? String,
+                       profileID == ownIdentifier {
+                        ownProfileFound = true
+                    }
+
                     guard let rawPayloads = profile["_items"] else {
                         continue
                     }
                     guard let payloads = rawPayloads as? [Any] else {
-                        sawIndeterminate = true
+                        sawStructureIndeterminate = true
                         continue
                     }
 
                     for payloadObj in payloads {
                         guard let payload = payloadObj as? [String: Any] else {
-                            sawIndeterminate = true
+                            sawStructureIndeterminate = true
                             continue
+                        }
+                        if let payloadID = payload["spconfigprofile_payload_identifier"] as? String,
+                           payloadID == ownIdentifier || payloadID.hasPrefix(ownPrefix) {
+                            ownProfileFound = true
                         }
                         let payloadName = (payload["_name"] as? String)
                             ?? (payload["spconfigprofile_payload_type"] as? String)
@@ -239,87 +326,146 @@ public final class BluetoothLoggingProfileService: Sendable {
                         }
 
                         guard let payloadDict = decodePayloadDictionary(payload["spconfigprofile_payload_data"]) else {
-                            sawIndeterminate = true
+                            sawLoggingIndeterminate = true
                             continue
                         }
 
                         switch evaluateLoggingPayload(payloadDict) {
                         case .enabled:
-                            return .installed
+                            loggingEnabledFound = true
                         case .notEnabled:
                             break
                         case .indeterminate:
-                            sawIndeterminate = true
+                            sawLoggingIndeterminate = true
                         }
                     }
                 }
             }
         }
 
-        if !sawProfileSection || sawIndeterminate {
-            return .unknown
+        let loggingStatus: BluetoothLoggingProfileStatus
+        if loggingEnabledFound {
+            loggingStatus = .installed
+        } else if !sawProfileSection || sawStructureIndeterminate || sawLoggingIndeterminate {
+            loggingStatus = .unknown
+        } else {
+            loggingStatus = .notInstalled
         }
-        return .notInstalled
+
+        let ownProfileStatus: BluetoothLoggingProfileStatus
+        if ownProfileFound {
+            ownProfileStatus = .installed
+        } else if !sawProfileSection || sawStructureIndeterminate {
+            ownProfileStatus = .unknown
+        } else {
+            ownProfileStatus = .notInstalled
+        }
+
+        return BluetoothLoggingProfileInspection(
+            loggingStatus: loggingStatus,
+            ownProfileStatus: ownProfileStatus
+        )
     }
 
-    public static func parseProfilesListXML(_ data: Data) -> BluetoothLoggingProfileStatus {
+    public static func parseSystemProfilerXML(_ data: Data) -> BluetoothLoggingProfileStatus {
+        inspectSystemProfilerXML(data).loggingStatus
+    }
+
+    public static func inspectProfilesListXML(
+        _ data: Data,
+        ownIdentifier: String = profilePayloadIdentifier
+    ) -> BluetoothLoggingProfileInspection {
         guard let root = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dict = root as? [String: Any] else {
-            return .unknown
+            return BluetoothLoggingProfileInspection(loggingStatus: .unknown, ownProfileStatus: .unknown)
         }
 
         let hasComputerLevel = dict["_computerlevel"] != nil
-        var sawIndeterminate = false
+        var sawStructureIndeterminate = false
+        var sawLoggingIndeterminate = false
+        var loggingEnabledFound = false
+        var ownProfileFound = false
+        let ownPrefix = ownIdentifier + "."
 
         for (key, value) in dict {
             guard let profiles = value as? [Any] else {
                 if key == "_computerlevel" {
-                    sawIndeterminate = true
+                    sawStructureIndeterminate = true
                 }
                 continue
             }
 
             for profileObj in profiles {
                 guard let profile = profileObj as? [String: Any] else {
-                    sawIndeterminate = true
+                    sawStructureIndeterminate = true
                     continue
+                }
+                if let profileID = profile["ProfileIdentifier"] as? String,
+                   profileID == ownIdentifier {
+                    ownProfileFound = true
                 }
                 guard let rawItems = profile["ProfileItems"] else {
                     continue
                 }
                 guard let items = rawItems as? [Any] else {
-                    sawIndeterminate = true
+                    sawStructureIndeterminate = true
                     continue
                 }
 
                 for itemObj in items {
                     guard let item = itemObj as? [String: Any] else {
-                        sawIndeterminate = true
+                        sawStructureIndeterminate = true
                         continue
+                    }
+                    if let payloadID = item["PayloadIdentifier"] as? String,
+                       payloadID == ownIdentifier || payloadID.hasPrefix(ownPrefix) {
+                        ownProfileFound = true
                     }
                     guard (item["PayloadType"] as? String) == "com.apple.system.logging" else {
                         continue
                     }
                     guard let payloadDict = decodePayloadDictionary(item["PayloadContent"]) else {
-                        sawIndeterminate = true
+                        sawLoggingIndeterminate = true
                         continue
                     }
                     switch evaluateLoggingPayload(payloadDict) {
                     case .enabled:
-                        return .installed
+                        loggingEnabledFound = true
                     case .notEnabled:
                         break
                     case .indeterminate:
-                        sawIndeterminate = true
+                        sawLoggingIndeterminate = true
                     }
                 }
             }
         }
 
-        if sawIndeterminate {
-            return .unknown
+        let loggingStatus: BluetoothLoggingProfileStatus
+        if loggingEnabledFound {
+            loggingStatus = .installed
+        } else if sawStructureIndeterminate || sawLoggingIndeterminate {
+            loggingStatus = .unknown
+        } else {
+            loggingStatus = hasComputerLevel ? .notInstalled : .unknown
         }
-        return hasComputerLevel ? .notInstalled : .unknown
+
+        let ownProfileStatus: BluetoothLoggingProfileStatus
+        if ownProfileFound {
+            ownProfileStatus = .installed
+        } else if sawStructureIndeterminate {
+            ownProfileStatus = .unknown
+        } else {
+            ownProfileStatus = hasComputerLevel ? .notInstalled : .unknown
+        }
+
+        return BluetoothLoggingProfileInspection(
+            loggingStatus: loggingStatus,
+            ownProfileStatus: ownProfileStatus
+        )
+    }
+
+    public static func parseProfilesListXML(_ data: Data) -> BluetoothLoggingProfileStatus {
+        inspectProfilesListXML(data).loggingStatus
     }
 
     private static func decodePayloadDictionary(_ raw: Any?) -> [String: Any]? {

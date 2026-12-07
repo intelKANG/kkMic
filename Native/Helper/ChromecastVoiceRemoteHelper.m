@@ -26,10 +26,144 @@ static NSString * const DISHardwareRevisionUUID = @"2A27";
 static NSString * const DISPnPIDUUID = @"2A50";
 static NSString * const kLastChromecastPeripheralUUIDKey = @"lastChromecastPeripheralUUID";
 static NSString * const kLastChromecastPeripheralATVVVerifiedUUIDKey = @"lastChromecastPeripheralATVVVerifiedUUID";
+static NSString * const kKnownChromecastPeripheralUUIDsKey = @"knownChromecastPeripheralUUIDs";
+static NSString * const kKnownChromecastPeripheralATVVVerifiedUUIDsKey = @"knownChromecastPeripheralATVVVerifiedUUIDs";
 static const int kRemoteVendorID = 0x18D1;
 static const int kRemoteProductID = 0x9450;
 static const int64_t kSyntheticKeyMarker = 0x4B4B4D4943; // "KKMIC"
 static NSObject *gOutputLock;
+
+static NSString *NormalizedUUIDString(id raw) {
+    if (![raw isKindOfClass:[NSString class]]) return nil;
+    NSString *trimmed = [(NSString *)raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) return nil;
+    NSUUID *parsed = [[NSUUID alloc] initWithUUIDString:trimmed];
+    return parsed ? parsed.UUIDString.uppercaseString : nil;
+}
+
+static NSString *PeripheralUUIDForHIDDevice(IOHIDDeviceRef device) {
+    if (!device) return nil;
+    id rawUniqueID = (__bridge id)IOHIDDeviceGetProperty(device, CFSTR(kIOHIDPhysicalDeviceUniqueIDKey));
+    return NormalizedUUIDString(rawUniqueID);
+}
+
+@interface KKRemotePeripheralContext : NSObject
+@property(nonatomic, copy) NSString *uuidKey;
+@property(nonatomic, strong) CBPeripheral *peripheral;
+@property(nonatomic, strong) CBCharacteristic *commandCharacteristic;
+@property(nonatomic, strong) CBCharacteristic *audioCharacteristic;
+@property(nonatomic, strong) CBCharacteristic *controlCharacteristic;
+@property(nonatomic, strong) CBCharacteristic *batteryCharacteristic;
+@property(nonatomic, strong) NSNumber *batteryLevel;
+@property(nonatomic, assign) BOOL matchedViaATVV;
+@property(nonatomic, assign) BOOL connectAttemptPending;
+@property(nonatomic, assign) NSUInteger connectAttemptGeneration;
+@property(nonatomic, assign) BOOL audioNotificationReady;
+@property(nonatomic, assign) BOOL controlNotificationReady;
+@property(nonatomic, assign) BOOL capabilityRequestOutstanding;
+@property(nonatomic, assign) NSUInteger capabilityHandshakeGeneration;
+@property(nonatomic, copy) NSString *disManufacturerName;
+@property(nonatomic, copy) NSString *disModelNumber;
+@property(nonatomic, copy) NSString *disFirmwareRevision;
+@property(nonatomic, copy) NSString *disHardwareRevision;
+@property(nonatomic, assign) uint16_t disVendorID;
+@property(nonatomic, assign) uint16_t disProductID;
+@property(nonatomic, assign) uint16_t disHIDVersion;
+@property(nonatomic, assign) BOOL hasDISPnPID;
+@property(nonatomic, strong) NSMutableSet<NSValue *> *hidDeviceKeys;
+@property(nonatomic, assign) uint16_t hidVendorID;
+@property(nonatomic, assign) uint16_t hidProductID;
+@property(nonatomic, assign) uint16_t hidVersionNumber;
+@property(nonatomic, assign) BOOL hasHIDVersionNumber;
+@property(nonatomic, copy) NSString *hidProductName;
+@property(nonatomic, copy) NSString *hidManufacturerName;
+@property(nonatomic, assign) BOOL hidDeclaresPrivilegedInput;
+@property(nonatomic, copy) NSString *lastUsage;
+@property(nonatomic, assign) KKGoogleRemoteVariant remoteVariant;
+@property(nonatomic, assign) KKGoogleModelFamily remoteModelFamily;
+@property(nonatomic, assign) KKGoogleDetailedVariant remoteDetailedVariant;
+@property(nonatomic, assign) BOOL requiresBtleLogRecovery;
+@property(nonatomic, assign) BOOL remoteUsesDelayedHostOpenATVV;
+@property(nonatomic, assign) BOOL hasSilent60sCutoffQuirk;
+@property(nonatomic, assign) NSInteger capsVersion;
+@property(nonatomic, assign) NSInteger codec;
+@property(nonatomic, assign) NSInteger frameSize;
+@property(nonatomic, assign) uint8_t streamID;
+@property(nonatomic, assign) uint16_t sequence;
+@property(nonatomic, assign) NSInteger predictor;
+@property(nonatomic, assign) NSInteger stepIndex;
+@property(nonatomic, strong) NSNumber *previous8kSample;
+@property(nonatomic, assign) BOOL hasPendingSyncBeforeStart;
+@property(nonatomic, assign) BOOL isStreaming;
+@property(nonatomic, assign) BOOL delayedHostOpenAwaitingAudio;
+@property(nonatomic, assign) BOOL delayedHostOpenPendingCheck;
+@property(nonatomic, assign) BOOL voiceButtonPressed;
+@property(nonatomic, assign) BOOL remappedATVVVoiceDown;
+@property(nonatomic, assign) NSTimeInterval lastVoicePressUptime;
+@property(nonatomic, assign) NSTimeInterval lastAudioStopUptime;
+@property(nonatomic, assign) NSTimeInterval lastAudioFrameUptime;
+@property(nonatomic, assign) NSUInteger audioFrameCount;
+@property(nonatomic, assign) NSUInteger emittedAudioFrameCount;
+- (instancetype)initWithUUIDKey:(NSString *)uuidKey;
+- (void)resetBLEAndATVVState;
+- (BOOL)isATVVReady;
+@end
+
+@implementation KKRemotePeripheralContext
+- (instancetype)initWithUUIDKey:(NSString *)uuidKey {
+    self = [super init];
+    if (!self) return nil;
+    _uuidKey = [uuidKey copy];
+    _hidDeviceKeys = [NSMutableSet set];
+    return self;
+}
+
+- (void)resetBLEAndATVVState {
+    self.capabilityHandshakeGeneration++;
+    self.connectAttemptGeneration++;
+    self.connectAttemptPending = NO;
+    self.capabilityRequestOutstanding = NO;
+    self.audioNotificationReady = NO;
+    self.controlNotificationReady = NO;
+    self.commandCharacteristic = nil;
+    self.audioCharacteristic = nil;
+    self.controlCharacteristic = nil;
+    self.batteryCharacteristic = nil;
+    self.batteryLevel = nil;
+    self.disManufacturerName = nil;
+    self.disModelNumber = nil;
+    self.disFirmwareRevision = nil;
+    self.disHardwareRevision = nil;
+    self.disVendorID = 0;
+    self.disProductID = 0;
+    self.disHIDVersion = 0;
+    self.hasDISPnPID = NO;
+    self.capsVersion = 0;
+    self.codec = 0;
+    self.frameSize = 0;
+    self.streamID = 0;
+    self.sequence = 0;
+    self.predictor = 0;
+    self.stepIndex = 0;
+    self.isStreaming = NO;
+    self.voiceButtonPressed = NO;
+    self.remappedATVVVoiceDown = NO;
+    self.audioFrameCount = 0;
+    self.emittedAudioFrameCount = 0;
+    self.lastAudioStopUptime = 0;
+    self.lastAudioFrameUptime = 0;
+    self.lastVoicePressUptime = 0;
+    self.hasPendingSyncBeforeStart = NO;
+    self.previous8kSample = nil;
+    self.matchedViaATVV = NO;
+    self.delayedHostOpenAwaitingAudio = NO;
+    self.delayedHostOpenPendingCheck = NO;
+}
+
+- (BOOL)isATVVReady {
+    return self.commandCharacteristic != nil && self.peripheral != nil && self.capsVersion != 0 && self.codec != 0;
+}
+@end
 
 @class RemoteHelper;
 #ifdef KKMIC_HELPER_TESTING
@@ -103,7 +237,13 @@ static __weak RemoteHelper *gTestingHelper;
 @property(nonatomic, assign) ATVVCaptureGate captureGate;
 @property(nonatomic, assign) BOOL voiceButtonPressed;
 @property(nonatomic, assign) BOOL voiceKeyCaptureEnabled;
+@property(nonatomic, assign) BOOL standardVoiceKeyCaptureEnabled;
+@property(nonatomic, assign) BOOL jieli011bVoiceKeyCaptureEnabled;
+@property(nonatomic, assign) BOOL hasPerProfileVoiceKeyGate;
 @property(nonatomic, assign) BOOL remappedATVVVoiceDown;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, KKRemotePeripheralContext *> *remoteContextsByUUID;
+@property(nonatomic, copy) NSString *activePeripheralUUID;
+@property(nonatomic, copy) NSString *capturingPeripheralUUID;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *heldPassthroughKeyCodes;
 @property(nonatomic, assign) NSUInteger audioFrameCount;
 @property(nonatomic, assign) BOOL escapeCancelActive;
@@ -144,6 +284,26 @@ static __weak RemoteHelper *gTestingHelper;
 - (void)handleHIDUsagePage:(uint32_t)usagePage usage:(uint32_t)usage value:(CFIndex)value;
 - (void)handleHIDUsagePage:(uint32_t)usagePage usage:(uint32_t)usage value:(CFIndex)value device:(IOHIDDeviceRef)device;
 - (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode;
+- (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode peripheralUUID:(NSString *)peripheralUUID;
+- (KKRemotePeripheralContext *)ensureContextForUUID:(NSString *)rawUUID;
+- (KKRemotePeripheralContext *)contextForPeripheral:(CBPeripheral *)peripheral;
+- (KKRemotePeripheralContext *)activeContext;
+- (void)activateContext:(KKRemotePeripheralContext *)ctx;
+- (void)saveLegacyATVVStateToContext:(KKRemotePeripheralContext *)ctx;
+- (BOOL)hasAnyConnectedPeripheral;
+- (BOOL)hasUnconnectedMatchedHIDRemote;
+- (BOOL)isContextJieLi011B:(KKRemotePeripheralContext *)ctx;
+- (BOOL)voiceKeyEnabledForContext:(KKRemotePeripheralContext *)ctx;
+- (KKGoogleRemoteProfile)recomputeProfileForContext:(KKRemotePeripheralContext *)ctx;
+- (NSDictionary *)metadataPayloadForContext:(KKRemotePeripheralContext *)ctx includeATVV:(BOOL)includeATVV;
+- (void)requestCapabilitiesIfReadyForContext:(KKRemotePeripheralContext *)ctx;
+- (void)failContext:(KKRemotePeripheralContext *)ctx message:(NSString *)message;
+- (void)closeMicrophoneForcefullyOnContext:(KKRemotePeripheralContext *)ctx;
+- (void)writeCommand:(NSData *)data toContext:(KKRemotePeripheralContext *)ctx;
+- (void)parseCapabilities:(NSData *)data forContext:(KKRemotePeripheralContext *)ctx;
+- (void)handleControl:(NSData *)data forContext:(KKRemotePeripheralContext *)ctx;
+- (void)decodeAudio:(NSData *)data forContext:(KKRemotePeripheralContext *)ctx;
+- (NSArray<CBPeripheral *> *)retrieveKnownChromecastPeripherals;
 - (BOOL)handleKeyboardType:(CGEventType)type event:(CGEventRef)event;
 - (void)handleCommand:(NSDictionary *)message;
 - (void)postTarget:(NSString *)target;
@@ -401,11 +561,8 @@ static void HIDDeviceMatchedCallback(void *context, IOReturn result, void *sende
     dispatch_async(dispatch_get_main_queue(), ^{
         helper.hidDevicePresent = YES;
         if (helper.stopped || helper.central.state != CBManagerStatePoweredOn) return;
-        if (!helper.peripheral) {
-            [helper startDiscoveryWindowWithDuration:15.0];
-        } else if (helper.peripheral.state == CBPeripheralStateDisconnected && !helper.connectAttemptPending) {
-            helper.peripheral = nil;
-            [helper resetATVVState];
+        [helper pollOrScanForRemote];
+        if ([helper hasUnconnectedMatchedHIDRemote] || ![helper hasAnyConnectedPeripheral]) {
             [helper startDiscoveryWindowWithDuration:15.0];
         }
     });
@@ -442,7 +599,11 @@ static CGEventRef KeyboardEventCallback(
     _appSwitcherEscapeReleaseDelaySeconds = 0.040;
     _activeHeldModifierKeyCode = UINT16_MAX;
     _voiceKeyCaptureEnabled = YES;
+    _standardVoiceKeyCaptureEnabled = YES;
+    _jieli011bVoiceKeyCaptureEnabled = YES;
+    _hasPerProfileVoiceKeyGate = NO;
     _remappedATVVVoiceDown = NO;
+    _remoteContextsByUUID = [NSMutableDictionary dictionary];
     _heldPassthroughKeyCodes = [NSMutableSet set];
     _central = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
     [self startInputReader];
@@ -466,7 +627,11 @@ static CGEventRef KeyboardEventCallback(
     _appSwitcherEscapeReleaseDelaySeconds = 0.040;
     _activeHeldModifierKeyCode = UINT16_MAX;
     _voiceKeyCaptureEnabled = YES;
+    _standardVoiceKeyCaptureEnabled = YES;
+    _jieli011bVoiceKeyCaptureEnabled = YES;
+    _hasPerProfileVoiceKeyGate = NO;
     _remappedATVVVoiceDown = NO;
+    _remoteContextsByUUID = [NSMutableDictionary dictionary];
     _heldPassthroughKeyCodes = [NSMutableSet set];
     _capsVersion = 0x0100;
     _codec = 0x02;
@@ -732,6 +897,29 @@ static CGEventRef KeyboardEventCallback(
         }
         Emit(@"snapnote_action_cancelled", @{@"actionId": actionId, @"prevented": @(prevented), @"shortcutSent": @(shortcutSent)});
     } else if ([type isEqualToString:@"ensure_capture"]) {
+        NSString *requestedUUID = NormalizedUUIDString(message[@"peripheralUuid"]);
+        KKRemotePeripheralContext *targetCtx = nil;
+        if (requestedUUID.length > 0) {
+            targetCtx = self.remoteContextsByUUID[requestedUUID];
+        }
+        if (!targetCtx && self.capturingPeripheralUUID.length > 0) {
+            targetCtx = self.remoteContextsByUUID[self.capturingPeripheralUUID];
+        }
+        if (!targetCtx && self.activePeripheralUUID.length > 0) {
+            targetCtx = self.remoteContextsByUUID[self.activePeripheralUUID];
+        }
+        if (!targetCtx || ![targetCtx isATVVReady]) {
+            for (KKRemotePeripheralContext *candidate in self.remoteContextsByUUID.allValues) {
+                if ([candidate isATVVReady]) {
+                    targetCtx = candidate;
+                    break;
+                }
+            }
+        }
+        if (targetCtx) {
+            [self activateContext:targetCtx];
+            self.capturingPeripheralUUID = targetCtx.uuidKey;
+        }
         [self clearStuckSyntheticEscapeIfNeeded];
         ATVVCaptureGate gate = self.captureGate;
         ATVVCaptureAuthorize(&gate);
@@ -768,7 +956,12 @@ static CGEventRef KeyboardEventCallback(
         } else if (self.emittedAudioFrameCount == 0) {
             [self armMicOpenWatchdog];
         }
+        if (targetCtx) [self saveLegacyATVVStateToContext:targetCtx];
     } else if ([type isEqualToString:@"stop_capture"]) {
+        KKRemotePeripheralContext *captureCtx = self.capturingPeripheralUUID
+            ? self.remoteContextsByUUID[self.capturingPeripheralUUID]
+            : [self activeContext];
+        if (captureCtx) [self activateContext:captureCtx];
         ATVVCaptureGate gate = self.captureGate;
         ATVVCaptureDisable(&gate);
         self.captureGate = gate;
@@ -780,6 +973,8 @@ static CGEventRef KeyboardEventCallback(
         [self.keepAliveTimer invalidate];
         self.keepAliveTimer = nil;
         [self closeMicrophoneForcefully];
+        if (captureCtx) [self saveLegacyATVVStateToContext:captureCtx];
+        self.capturingPeripheralUUID = nil;
     } else if ([type isEqualToString:@"set_escape_cancel"]) {
         BOOL enabled = [message[@"enabled"] boolValue];
         NSString *heldModifierKey = [message[@"heldModifierKey"] isKindOfClass:[NSString class]]
@@ -862,8 +1057,24 @@ static CGEventRef KeyboardEventCallback(
     } else if ([type isEqualToString:@"set_voice_key_enabled"]) {
         BOOL enabled = message[@"enabled"] != nil ? [message[@"enabled"] boolValue] : YES;
         self.voiceKeyCaptureEnabled = enabled;
+        if (message[@"standardEnabled"] != nil || message[@"jieli011bEnabled"] != nil) {
+            self.hasPerProfileVoiceKeyGate = YES;
+            self.standardVoiceKeyCaptureEnabled = message[@"standardEnabled"] != nil
+                ? [message[@"standardEnabled"] boolValue] : enabled;
+            self.jieli011bVoiceKeyCaptureEnabled = message[@"jieli011bEnabled"] != nil
+                ? [message[@"jieli011bEnabled"] boolValue] : enabled;
+        } else {
+            self.hasPerProfileVoiceKeyGate = NO;
+            self.standardVoiceKeyCaptureEnabled = enabled;
+            self.jieli011bVoiceKeyCaptureEnabled = enabled;
+        }
         if (!enabled && !self.keepCaptureOpen) {
             self.voiceButtonPressed = NO;
+        }
+        for (KKRemotePeripheralContext *ctx in self.remoteContextsByUUID.allValues) {
+            if (![self voiceKeyEnabledForContext:ctx] && !self.keepCaptureOpen) {
+                ctx.voiceButtonPressed = NO;
+            }
         }
     } else if ([type isEqualToString:@"choose_file"]) {
         NSString *buttonId = message[@"buttonId"];
@@ -876,8 +1087,11 @@ static CGEventRef KeyboardEventCallback(
             ? [message[@"duration"] doubleValue] : 60.0;
         if (duration < 60.0) duration = 60.0;
         self.scanningEmitted = NO;
-        if (self.central.state == CBManagerStatePoweredOn && !self.peripheral) {
-            [self startDiscoveryWindowWithDuration:duration];
+        if (self.central.state == CBManagerStatePoweredOn) {
+            [self pollOrScanForRemote];
+            if (![self hasAnyConnectedPeripheral] || [self hasUnconnectedMatchedHIDRemote]) {
+                [self startDiscoveryWindowWithDuration:duration];
+            }
         }
     } else if ([type isEqualToString:@"prompt_accessibility"]) {
         NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
@@ -951,6 +1165,269 @@ static CGEventRef KeyboardEventCallback(
             Emit(@"file_picker_cancelled", @{@"buttonId": buttonId, @"pickerId": pickerId});
         }
     }];
+}
+
+- (KKRemotePeripheralContext *)ensureContextForUUID:(NSString *)rawUUID {
+    NSString *uuidKey = NormalizedUUIDString(rawUUID);
+    if (uuidKey.length == 0) return nil;
+    KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[uuidKey];
+    if (!ctx) {
+        ctx = [[KKRemotePeripheralContext alloc] initWithUUIDKey:uuidKey];
+        self.remoteContextsByUUID[uuidKey] = ctx;
+    }
+    return ctx;
+}
+
+- (KKRemotePeripheralContext *)contextForPeripheral:(CBPeripheral *)peripheral {
+    if (!peripheral) return nil;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    if (uuidKey.length == 0) return nil;
+    KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[uuidKey];
+    if (ctx && ctx.peripheral == peripheral) return ctx;
+    return nil;
+}
+
+- (KKRemotePeripheralContext *)activeContext {
+    if (self.activePeripheralUUID.length > 0) {
+        KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[self.activePeripheralUUID];
+        if (ctx) return ctx;
+    }
+    return nil;
+}
+
+- (BOOL)hasAnyConnectedPeripheral {
+    for (KKRemotePeripheralContext *ctx in self.remoteContextsByUUID.allValues) {
+        if (ctx.peripheral && ctx.peripheral.state == CBPeripheralStateConnected) {
+            return YES;
+        }
+    }
+    if (self.peripheral && self.peripheral.state == CBPeripheralStateConnected) {
+        return YES;
+    }
+    return NO;
+}
+
+- (BOOL)hasUnconnectedMatchedHIDRemote {
+    for (NSDictionary *meta in self.matchedHIDMetadataByDevice.allValues) {
+        NSString *uuidKey = NormalizedUUIDString(meta[@"peripheralUuid"]);
+        if (uuidKey.length == 0) continue;
+        KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[uuidKey];
+        if (!ctx || !ctx.peripheral ||
+            (ctx.peripheral.state != CBPeripheralStateConnected && !ctx.connectAttemptPending)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)hasAnyConnectedOrConnectingPeripheral {
+    for (KKRemotePeripheralContext *ctx in self.remoteContextsByUUID.allValues) {
+        if (ctx.peripheral &&
+            (ctx.peripheral.state == CBPeripheralStateConnected || ctx.connectAttemptPending)) {
+            return YES;
+        }
+    }
+    if (self.peripheral &&
+        (self.peripheral.state == CBPeripheralStateConnected || self.connectAttemptPending)) {
+        return YES;
+    }
+    return NO;
+}
+
+- (BOOL)isContextJieLi011B:(KKRemotePeripheralContext *)ctx {
+    if (!ctx) return NO;
+    return ctx.remoteDetailedVariant == KKGoogleDetailedVariantG9N9NJieLi011B ||
+        ctx.remoteVariant == KKGoogleRemoteVariantConsumerCloneB ||
+        ctx.hidVersionNumber == KK_GOOGLE_REMOTE_REV_CLONE_B ||
+        ctx.disHIDVersion == KK_GOOGLE_REMOTE_REV_CLONE_B ||
+        (ctx.capsVersion == KK_ATVV_VERSION_1_0 && ctx.frameSize == 247);
+}
+
+- (BOOL)voiceKeyEnabledForContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx || !self.hasPerProfileVoiceKeyGate) {
+        return self.voiceKeyCaptureEnabled;
+    }
+    return [self isContextJieLi011B:ctx]
+        ? self.jieli011bVoiceKeyCaptureEnabled
+        : self.standardVoiceKeyCaptureEnabled;
+}
+
+- (void)saveLegacyATVVStateToContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx) return;
+    ctx.capsVersion = self.capsVersion;
+    ctx.codec = self.codec;
+    ctx.frameSize = self.frameSize;
+    ctx.streamID = self.streamID;
+    ctx.sequence = self.sequence;
+    ctx.predictor = self.predictor;
+    ctx.stepIndex = self.stepIndex;
+    ctx.previous8kSample = self.previous8kSample;
+    ctx.hasPendingSyncBeforeStart = self.hasPendingSyncBeforeStart;
+    ctx.isStreaming = self.isStreaming;
+    ctx.delayedHostOpenAwaitingAudio = self.delayedHostOpenAwaitingAudio;
+    ctx.delayedHostOpenPendingCheck = self.delayedHostOpenPendingCheck;
+    ctx.voiceButtonPressed = self.voiceButtonPressed;
+    ctx.remappedATVVVoiceDown = self.remappedATVVVoiceDown;
+    ctx.lastVoicePressUptime = self.lastVoicePressUptime;
+    ctx.lastAudioStopUptime = self.lastAudioStopUptime;
+    ctx.lastAudioFrameUptime = self.lastAudioFrameUptime;
+    ctx.audioFrameCount = self.audioFrameCount;
+    ctx.emittedAudioFrameCount = self.emittedAudioFrameCount;
+}
+
+- (void)activateContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx) {
+        self.activePeripheralUUID = nil;
+        return;
+    }
+    if (self.activePeripheralUUID.length > 0 && ![self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        KKRemotePeripheralContext *prev = self.remoteContextsByUUID[self.activePeripheralUUID];
+        if (prev) {
+            [self saveLegacyATVVStateToContext:prev];
+        }
+    }
+    self.activePeripheralUUID = ctx.uuidKey;
+    self.peripheral = ctx.peripheral;
+    self.commandCharacteristic = ctx.commandCharacteristic;
+    self.audioCharacteristic = ctx.audioCharacteristic;
+    self.controlCharacteristic = ctx.controlCharacteristic;
+    self.batteryCharacteristic = ctx.batteryCharacteristic;
+    self.peripheralMatchedViaATVV = ctx.matchedViaATVV;
+    self.connectAttemptPending = ctx.connectAttemptPending;
+    self.audioNotificationReady = ctx.audioNotificationReady;
+    self.controlNotificationReady = ctx.controlNotificationReady;
+    self.capabilityRequestOutstanding = ctx.capabilityRequestOutstanding;
+    self.disManufacturerName = ctx.disManufacturerName;
+    self.disModelNumber = ctx.disModelNumber;
+    self.disFirmwareRevision = ctx.disFirmwareRevision;
+    self.disHardwareRevision = ctx.disHardwareRevision;
+    self.disVendorID = ctx.disVendorID;
+    self.disProductID = ctx.disProductID;
+    self.disHIDVersion = ctx.disHIDVersion;
+    self.hasDISPnPID = ctx.hasDISPnPID;
+    self.hidVendorID = ctx.hidVendorID;
+    self.hidProductID = ctx.hidProductID;
+    self.hidVersionNumber = ctx.hidVersionNumber;
+    self.hasHIDVersionNumber = ctx.hasHIDVersionNumber;
+    self.hidProductName = ctx.hidProductName;
+    self.hidManufacturerName = ctx.hidManufacturerName;
+    self.hidDeclaresPrivilegedInput = ctx.hidDeclaresPrivilegedInput;
+    self.remoteVariant = ctx.remoteVariant;
+    self.remoteModelFamily = ctx.remoteModelFamily;
+    self.remoteDetailedVariant = ctx.remoteDetailedVariant;
+    self.requiresBtleLogRecovery = ctx.requiresBtleLogRecovery;
+    self.remoteUsesDelayedHostOpenATVV = ctx.remoteUsesDelayedHostOpenATVV;
+    self.hasSilent60sCutoffQuirk = ctx.hasSilent60sCutoffQuirk;
+    self.capsVersion = ctx.capsVersion;
+    self.codec = ctx.codec;
+    self.frameSize = ctx.frameSize;
+    self.streamID = ctx.streamID;
+    self.sequence = ctx.sequence;
+    self.predictor = ctx.predictor;
+    self.stepIndex = ctx.stepIndex;
+    self.previous8kSample = ctx.previous8kSample;
+    self.hasPendingSyncBeforeStart = ctx.hasPendingSyncBeforeStart;
+    self.isStreaming = ctx.isStreaming;
+    self.delayedHostOpenAwaitingAudio = ctx.delayedHostOpenAwaitingAudio;
+    self.delayedHostOpenPendingCheck = ctx.delayedHostOpenPendingCheck;
+    self.voiceButtonPressed = ctx.voiceButtonPressed;
+    self.remappedATVVVoiceDown = ctx.remappedATVVVoiceDown;
+    self.lastVoicePressUptime = ctx.lastVoicePressUptime;
+    self.lastAudioStopUptime = ctx.lastAudioStopUptime;
+    self.lastAudioFrameUptime = ctx.lastAudioFrameUptime;
+    self.audioFrameCount = ctx.audioFrameCount;
+    self.emittedAudioFrameCount = ctx.emittedAudioFrameCount;
+}
+
+- (KKGoogleRemoteProfile)recomputeProfileForContext:(KKRemotePeripheralContext *)ctx {
+    uint16_t vendorId = ctx.hasDISPnPID ? ctx.disVendorID : ctx.hidVendorID;
+    uint16_t productId = ctx.hasDISPnPID ? ctx.disProductID : ctx.hidProductID;
+    uint16_t hidVersion = ctx.hasDISPnPID ? ctx.disHIDVersion : ctx.hidVersionNumber;
+    NSString *productName = ctx.peripheral.name.length > 0 ? ctx.peripheral.name : ctx.hidProductName;
+    NSString *manufacturer = ctx.disManufacturerName.length > 0 ? ctx.disManufacturerName : ctx.hidManufacturerName;
+    BOOL hasATVV = ctx.matchedViaATVV || ctx.capsVersion != 0;
+
+    KKGoogleRemoteProfile profile = KKGoogleClassifyRemoteProfile(
+        vendorId,
+        productId,
+        hidVersion,
+        productName.UTF8String,
+        manufacturer.UTF8String,
+        ctx.disModelNumber.UTF8String,
+        ctx.disFirmwareRevision.UTF8String,
+        ctx.hidDeclaresPrivilegedInput,
+        (uint16_t)(ctx.frameSize > 0 ? ctx.frameSize : 0),
+        hasATVV
+    );
+
+    ctx.remoteModelFamily = profile.modelFamily;
+    ctx.remoteDetailedVariant = profile.detailedVariant;
+    if (profile.legacyVariant != KKGoogleRemoteVariantUnknown) {
+        ctx.remoteVariant = profile.legacyVariant;
+    }
+    ctx.requiresBtleLogRecovery = profile.requiresBtleLogRecovery;
+
+    if (profile.usesDelayedHostOpenATVV ||
+        ctx.remoteVariant == KKGoogleRemoteVariantConsumerCloneB ||
+        (ctx.capsVersion == KK_ATVV_VERSION_1_0 && ctx.frameSize == 247)) {
+        ctx.remoteUsesDelayedHostOpenATVV = YES;
+        ctx.hasSilent60sCutoffQuirk = YES;
+    } else if (ctx.capsVersion != 0 || ctx.hidVendorID != 0 || ctx.hasDISPnPID) {
+        ctx.remoteUsesDelayedHostOpenATVV = NO;
+        ctx.hasSilent60sCutoffQuirk = NO;
+    }
+
+    if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        self.remoteModelFamily = ctx.remoteModelFamily;
+        self.remoteDetailedVariant = ctx.remoteDetailedVariant;
+        self.remoteVariant = ctx.remoteVariant;
+        self.requiresBtleLogRecovery = ctx.requiresBtleLogRecovery;
+        self.remoteUsesDelayedHostOpenATVV = ctx.remoteUsesDelayedHostOpenATVV;
+        self.hasSilent60sCutoffQuirk = ctx.hasSilent60sCutoffQuirk;
+    }
+
+    return profile;
+}
+
+- (NSDictionary *)metadataPayloadForContext:(KKRemotePeripheralContext *)ctx includeATVV:(BOOL)includeATVV {
+    KKGoogleRemoteProfile profile = [self recomputeProfileForContext:ctx];
+    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
+
+    if (ctx.uuidKey.length > 0) payload[@"peripheralUuid"] = ctx.uuidKey;
+    NSString *name = ctx.peripheral.name.length > 0 ? ctx.peripheral.name : ctx.hidProductName;
+    if (name.length > 0) payload[@"name"] = name;
+
+    if (profile.modelFamily != KKGoogleModelFamilyUnknown) {
+        payload[@"modelFamily"] = @(KKGoogleModelFamilyName(profile.modelFamily));
+    }
+    if (profile.detailedVariant != KKGoogleDetailedVariantUnknown) {
+        payload[@"variant"] = @(KKGoogleDetailedVariantName(profile.detailedVariant));
+    }
+
+    NSString *manufacturer = ctx.disManufacturerName.length > 0 ? ctx.disManufacturerName : ctx.hidManufacturerName;
+    if (manufacturer.length > 0) payload[@"manufacturer"] = manufacturer;
+    if (ctx.disModelNumber.length > 0) payload[@"modelNumber"] = ctx.disModelNumber;
+    if (ctx.disFirmwareRevision.length > 0) payload[@"firmwareRevision"] = ctx.disFirmwareRevision;
+    if (ctx.disHardwareRevision.length > 0) payload[@"hardwareRevision"] = ctx.disHardwareRevision;
+
+    uint16_t vendorId = ctx.hasDISPnPID ? ctx.disVendorID : ctx.hidVendorID;
+    uint16_t productId = ctx.hasDISPnPID ? ctx.disProductID : ctx.hidProductID;
+    BOOL hasVersion = ctx.hasDISPnPID || ctx.hasHIDVersionNumber;
+    uint16_t hidVersion = ctx.hasDISPnPID ? ctx.disHIDVersion : ctx.hidVersionNumber;
+    if (vendorId != 0) payload[@"vendorId"] = @(vendorId);
+    if (productId != 0) payload[@"productId"] = @(productId);
+    if (hasVersion) payload[@"hidVersion"] = @(hidVersion);
+
+    payload[@"requiresBtleLogRecovery"] = @(profile.requiresBtleLogRecovery);
+
+    if (ctx.capsVersion != 0) {
+        payload[@"protocolVersion"] = ctx.capsVersion == 0x0100 ? @"1.0" : @"0.4";
+        payload[@"frameSize"] = @(ctx.frameSize);
+        if (includeATVV) {
+            payload[@"sampleRate"] = @(ctx.codec == 0x02 ? 16000 : 8000);
+        }
+    }
+    return [payload copy];
 }
 
 - (KKGoogleRemoteProfile)recomputeResolvedRemoteProfile {
@@ -1131,14 +1608,38 @@ static CGEventRef KeyboardEventCallback(
     }
 
     BOOL privileged = HIDUsagePairsDeclarePrivilegedInput(primaryPage, primaryUsage, usagePairs);
-    KKGoogleRemoteProfile profile;
-    NSDictionary *hidPayload = [self hidConnectedPayloadForVendorId:vendorId
-                                                          productId:productId
-                                                      versionNumber:versionNumber
-                                                            product:productName
-                                                       manufacturer:manufacturer
-                                                         privileged:privileged
-                                                         profileOut:&profile];
+    NSString *peripheralUuid = PeripheralUUIDForHIDDevice(device);
+    KKRemotePeripheralContext *ctx = peripheralUuid.length > 0
+        ? [self ensureContextForUUID:peripheralUuid]
+        : nil;
+
+    KKGoogleRemoteProfile profile = KKGoogleClassifyRemoteProfile(
+        vendorId,
+        productId,
+        versionNumber,
+        productName.UTF8String,
+        manufacturer.UTF8String,
+        ctx ? ctx.disModelNumber.UTF8String : (self.remoteContextsByUUID.count == 0 ? self.disModelNumber.UTF8String : NULL),
+        ctx ? ctx.disFirmwareRevision.UTF8String : (self.remoteContextsByUUID.count == 0 ? self.disFirmwareRevision.UTF8String : NULL),
+        privileged,
+        (uint16_t)(ctx ? (ctx.frameSize > 0 ? ctx.frameSize : 0) : (self.remoteContextsByUUID.count == 0 && self.frameSize > 0 ? self.frameSize : 0)),
+        ctx ? (ctx.matchedViaATVV || ctx.capsVersion != 0) : (self.remoteContextsByUUID.count == 0 && (self.peripheralMatchedViaATVV || self.capsVersion != 0))
+    );
+
+    NSMutableDictionary *mutablePayload = [@{
+        @"vendorId": @(vendorId),
+        @"productId": @(productId),
+        @"versionNumber": @(versionNumber),
+        @"product": productName ?: @"",
+        @"manufacturer": manufacturer ?: @"",
+        @"modelFamily": @(KKGoogleModelFamilyName(profile.modelFamily)),
+        @"variant": @(KKGoogleDetailedVariantName(profile.detailedVariant)),
+        @"requiresBtleLogRecovery": @(profile.requiresBtleLogRecovery)
+    } mutableCopy];
+    if (peripheralUuid.length > 0) {
+        mutablePayload[@"peripheralUuid"] = peripheralUuid;
+    }
+    NSDictionary *hidPayload = [mutablePayload copy];
     if (metadataOut) *metadataOut = hidPayload;
 
     NSValue *deviceKey = [NSValue valueWithPointer:device];
@@ -1147,14 +1648,34 @@ static CGEventRef KeyboardEventCallback(
     storedMeta[@"privileged"] = @(privileged);
     self.matchedHIDMetadataByDevice[deviceKey] = [storedMeta copy];
 
-    // Prefer keeping Clone B / JieLi classification if already detected across interfaces
-    // on the same composite HID device.
-    BOOL keepExistingClone = (self.remoteVariant == KKGoogleRemoteVariantConsumerCloneB &&
-                              profile.legacyVariant != KKGoogleRemoteVariantConsumerCloneB &&
-                              self.hidVendorID == vendorId &&
-                              self.hidProductID == productId);
-    if (!keepExistingClone) {
-        [self applyActiveHIDMetadataFromDictionary:storedMeta];
+    if (ctx) {
+        [ctx.hidDeviceKeys addObject:deviceKey];
+        BOOL keepExistingClone = (ctx.remoteVariant == KKGoogleRemoteVariantConsumerCloneB &&
+                                  profile.legacyVariant != KKGoogleRemoteVariantConsumerCloneB &&
+                                  ctx.hidVendorID == vendorId &&
+                                  ctx.hidProductID == productId);
+        if (!keepExistingClone) {
+            ctx.hidVendorID = vendorId;
+            ctx.hidProductID = productId;
+            ctx.hasHIDVersionNumber = (versionNum != nil);
+            ctx.hidVersionNumber = versionNumber;
+            ctx.hidProductName = productName;
+            ctx.hidManufacturerName = manufacturer;
+            ctx.hidDeclaresPrivilegedInput = privileged;
+            [self recomputeProfileForContext:ctx];
+        }
+        if (self.activePeripheralUUID.length == 0 || [self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+            [self activateContext:ctx];
+        }
+    } else {
+        // Legacy fallback when IOHIDDevice has no PhysicalDeviceUniqueID
+        BOOL keepExistingClone = (self.remoteVariant == KKGoogleRemoteVariantConsumerCloneB &&
+                                  profile.legacyVariant != KKGoogleRemoteVariantConsumerCloneB &&
+                                  self.hidVendorID == vendorId &&
+                                  self.hidProductID == productId);
+        if (!keepExistingClone) {
+            [self applyActiveHIDMetadataFromDictionary:storedMeta];
+        }
     }
 
     // Only seize verified non-privileged G9N9N Consumer Control remotes (e.g. 0x0110).
@@ -1180,24 +1701,61 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)handleRemovedHIDDevice:(IOHIDDeviceRef)device {
+    NSString *removedUUID = nil;
     if (device) {
         NSValue *deviceKey = [NSValue valueWithPointer:device];
         if (![self.matchedHIDDevices containsObject:deviceKey]) {
             return;
         }
+        NSDictionary *storedMeta = self.matchedHIDMetadataByDevice[deviceKey];
+        removedUUID = NormalizedUUIDString(storedMeta[@"peripheralUuid"]);
         [self.matchedHIDDevices removeObject:deviceKey];
         [self.matchedHIDMetadataByDevice removeObjectForKey:deviceKey];
+        if (removedUUID.length > 0) {
+            KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[removedUUID];
+            if (ctx) {
+                [ctx.hidDeviceKeys removeObject:deviceKey];
+                if (ctx.hidDeviceKeys.count == 0) {
+                    ctx.hidVendorID = 0;
+                    ctx.hidProductID = 0;
+                    ctx.hidVersionNumber = 0;
+                    ctx.hasHIDVersionNumber = NO;
+                    ctx.hidProductName = nil;
+                    ctx.hidManufacturerName = nil;
+                    ctx.hidDeclaresPrivilegedInput = NO;
+                    ctx.lastUsage = nil;
+                    if (ctx.peripheral == nil) {
+                        [self.remoteContextsByUUID removeObjectForKey:removedUUID];
+                    } else {
+                        [self recomputeProfileForContext:ctx];
+                    }
+                    if (self.matchedHIDDevices.count > 0) {
+                        Emit(@"hid_disconnected", @{@"peripheralUuid": removedUUID});
+                    }
+                }
+            }
+        }
     }
     if (self.matchedHIDDevices.count > 0) {
-        NSValue *remainingKey = self.matchedHIDDevices.anyObject;
-        [self applyActiveHIDMetadataFromDictionary:self.matchedHIDMetadataByDevice[remainingKey]];
-        return;
-    }
-    Emit(@"hid_disconnected", @{});
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.matchedHIDDevices.count > 0) {
+        if (removedUUID.length > 0 && [self.activePeripheralUUID isEqualToString:removedUUID] &&
+            self.remoteContextsByUUID[removedUUID] == nil) {
+            KKRemotePeripheralContext *replacement = self.remoteContextsByUUID.allValues.firstObject;
+            if (replacement) {
+                [self activateContext:replacement];
+            }
+        } else if (self.remoteContextsByUUID.count == 0) {
             NSValue *remainingKey = self.matchedHIDDevices.anyObject;
             [self applyActiveHIDMetadataFromDictionary:self.matchedHIDMetadataByDevice[remainingKey]];
+        }
+        return;
+    }
+    Emit(@"hid_disconnected", removedUUID.length > 0 ? @{@"peripheralUuid": removedUUID} : @{});
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.matchedHIDDevices.count > 0) {
+            if (self.remoteContextsByUUID.count == 0) {
+                NSValue *remainingKey = self.matchedHIDDevices.anyObject;
+                [self applyActiveHIDMetadataFromDictionary:self.matchedHIDMetadataByDevice[remainingKey]];
+            }
             return;
         }
         if (![self refreshHIDDevicePresence]) {
@@ -1232,7 +1790,7 @@ static CGEventRef KeyboardEventCallback(
     if (result == kIOReturnSuccess) {
         self.hidManager = manager;
         Emit(@"hid_listening", @{});
-        NSDictionary *lastConnectedPayload = nil;
+        NSMutableArray<NSDictionary *> *connectedPayloads = [NSMutableArray array];
         CFSetRef devices = IOHIDManagerCopyDevices(manager);
         if (devices) {
             CFIndex count = CFSetGetCount(devices);
@@ -1243,7 +1801,7 @@ static CGEventRef KeyboardEventCallback(
                     for (CFIndex i = 0; i < count; i++) {
                         NSDictionary *payload = nil;
                         if ([self configureMatchedHIDDevice:(IOHIDDeviceRef)values[i] metadataOut:&payload] && payload) {
-                            lastConnectedPayload = payload;
+                            [connectedPayloads addObject:payload];
                         }
                     }
                     free(values);
@@ -1252,11 +1810,14 @@ static CGEventRef KeyboardEventCallback(
             CFRelease(devices);
         }
         if ([self refreshHIDDevicePresence]) {
-            if (lastConnectedPayload) {
-                Emit(@"hid_connected", lastConnectedPayload);
+            for (NSDictionary *payload in connectedPayloads) {
+                Emit(@"hid_connected", payload);
             }
-            if (self.central.state == CBManagerStatePoweredOn && !self.peripheral) {
-                [self startDiscoveryWindowWithDuration:15.0];
+            if (self.central.state == CBManagerStatePoweredOn) {
+                [self pollOrScanForRemote];
+                if (![self hasAnyConnectedPeripheral] || [self hasUnconnectedMatchedHIDRemote]) {
+                    [self startDiscoveryWindowWithDuration:15.0];
+                }
             }
         }
     } else {
@@ -1277,7 +1838,36 @@ static CGEventRef KeyboardEventCallback(
     [self.matchedHIDDevices removeAllObjects];
     [self.matchedHIDMetadataByDevice removeAllObjects];
     self.hidDevicePresent = NO;
-    [self applyActiveHIDMetadataFromDictionary:nil];
+    NSMutableArray<NSString *> *orphanedUUIDs = [NSMutableArray array];
+    for (NSString *uuidKey in self.remoteContextsByUUID) {
+        KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[uuidKey];
+        [ctx.hidDeviceKeys removeAllObjects];
+        ctx.hidVendorID = 0;
+        ctx.hidProductID = 0;
+        ctx.hidVersionNumber = 0;
+        ctx.hasHIDVersionNumber = NO;
+        ctx.hidProductName = nil;
+        ctx.hidManufacturerName = nil;
+        ctx.hidDeclaresPrivilegedInput = NO;
+        ctx.lastUsage = nil;
+        if (ctx.peripheral == nil) {
+            [orphanedUUIDs addObject:uuidKey];
+        } else {
+            [self recomputeProfileForContext:ctx];
+        }
+    }
+    [self.remoteContextsByUUID removeObjectsForKeys:orphanedUUIDs];
+    if (self.activePeripheralUUID.length > 0 && self.remoteContextsByUUID[self.activePeripheralUUID] == nil) {
+        KKRemotePeripheralContext *replacement = self.remoteContextsByUUID.allValues.firstObject;
+        if (replacement) {
+            [self activateContext:replacement];
+        } else {
+            self.activePeripheralUUID = nil;
+            [self applyActiveHIDMetadataFromDictionary:nil];
+        }
+    } else if (self.remoteContextsByUUID.count == 0) {
+        [self applyActiveHIDMetadataFromDictionary:nil];
+    }
     self.lastUsage = nil;
     Emit(@"hid_disabled", @{});
 }
@@ -1300,6 +1890,24 @@ static CGEventRef KeyboardEventCallback(
     if (self.central.isScanning) {
         [self.central stopScan];
     }
+    NSArray<KKRemotePeripheralContext *> *contexts = [self.remoteContextsByUUID.allValues copy];
+    if (contexts.count > 0) {
+        [self resetATVVState];
+        self.capturingPeripheralUUID = nil;
+        self.activePeripheralUUID = nil;
+        self.peripheral = nil;
+        for (KKRemotePeripheralContext *ctx in contexts) {
+            CBPeripheral *current = ctx.peripheral;
+            [ctx resetBLEAndATVVState];
+            ctx.peripheral = nil;
+            if (current) {
+                [self.central cancelPeripheralConnection:current];
+                Emit(@"ble_disconnected", @{@"message": @"", @"peripheralUuid": ctx.uuidKey});
+            }
+        }
+        [self.remoteContextsByUUID removeAllObjects];
+        return;
+    }
     if (self.peripheral) {
         CBPeripheral *current = self.peripheral;
         [self resetATVVState];
@@ -1310,13 +1918,47 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode {
+    [self emitButtonDownAndTriggerDiscoveryForCanonicalCode:canonicalCode peripheralUUID:nil];
+}
+
+- (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode peripheralUUID:(NSString *)peripheralUUID {
     NSString *buttonID = [NSString stringWithFormat:@"%02X", canonicalCode];
-    if ([self.lastUsage isEqualToString:buttonID]) return;
-    if (self.lastUsage) Emit(@"button_up", @{@"buttonId": self.lastUsage, @"source": @"hid"});
-    self.lastUsage = buttonID;
-    Emit(@"button_down", @{@"buttonId": buttonID, @"source": @"hid"});
+    NSString *uuidKey = NormalizedUUIDString(peripheralUUID);
+    KKRemotePeripheralContext *ctx = uuidKey.length > 0 ? self.remoteContextsByUUID[uuidKey] : nil;
+
+    NSString *prevUsage = ctx ? ctx.lastUsage : self.lastUsage;
+    if ([prevUsage isEqualToString:buttonID]) return;
+    if (prevUsage) {
+        NSMutableDictionary *upPayload = [@{@"buttonId": prevUsage, @"source": @"hid"} mutableCopy];
+        if (uuidKey.length > 0) upPayload[@"peripheralUuid"] = uuidKey;
+        Emit(@"button_up", upPayload);
+    }
+    if (ctx) {
+        ctx.lastUsage = buttonID;
+        if (!self.keepCaptureOpen) {
+            [self activateContext:ctx];
+        }
+    } else {
+        self.lastUsage = buttonID;
+    }
+    NSMutableDictionary *downPayload = [@{@"buttonId": buttonID, @"source": @"hid"} mutableCopy];
+    if (uuidKey.length > 0) downPayload[@"peripheralUuid"] = uuidKey;
+    Emit(@"button_down", downPayload);
+
     if (!self.stopped && [self isBluetoothPoweredOn]) {
-        if (!self.peripheral) {
+        if (ctx) {
+            if (!ctx.peripheral) {
+                [self pollOrScanForRemote];
+                if (!ctx.peripheral) {
+                    [self startDiscoveryWindowWithDuration:15.0];
+                }
+            } else if (ctx.peripheral.state == CBPeripheralStateDisconnected && !ctx.connectAttemptPending) {
+                CBPeripheral *disconnectedPeripheral = ctx.peripheral;
+                ctx.peripheral = nil;
+                [ctx resetBLEAndATVVState];
+                [self connectPeripheral:disconnectedPeripheral];
+            }
+        } else if (!self.peripheral) {
             [self startDiscoveryWindowWithDuration:15.0];
         } else if (self.peripheral.state == CBPeripheralStateDisconnected && !self.connectAttemptPending) {
             CBPeripheral *disconnectedPeripheral = self.peripheral;
@@ -1335,21 +1977,37 @@ static CGEventRef KeyboardEventCallback(
     if (self.hidManager && device && ![self.matchedHIDDevices containsObject:[NSValue valueWithPointer:device]]) {
         return;
     }
+    NSString *uuidKey = device
+        ? NormalizedUUIDString(self.matchedHIDMetadataByDevice[[NSValue valueWithPointer:device]][@"peripheralUuid"])
+        : nil;
+    KKRemotePeripheralContext *ctx = uuidKey.length > 0 ? self.remoteContextsByUUID[uuidKey] : nil;
+
     self.hidDevicePresent = YES;
-    if (!self.peripheral && !self.connectAttemptPending && !self.discoveryTimer && !self.stopped && [self isBluetoothPoweredOn]) {
+    if (ctx) {
+        if (!ctx.peripheral && !ctx.connectAttemptPending && !self.stopped && [self isBluetoothPoweredOn]) {
+            [self pollOrScanForRemote];
+            if (!ctx.peripheral && !self.discoveryTimer) {
+                [self startDiscoveryWindowWithDuration:15.0];
+            }
+        }
+    } else if (!self.peripheral && !self.connectAttemptPending && !self.discoveryTimer && !self.stopped && [self isBluetoothPoweredOn]) {
         [self startDiscoveryWindowWithDuration:15.0];
     }
     if (data.length == 0) return;
     KKGoogleHIDButtonEvent event = KKGoogleDecodeHIDReport(reportID, data.bytes, data.length);
     if (!event.handled) return;
     if (event.canonicalButton == 0) {
-        if (self.lastUsage) {
-            Emit(@"button_up", @{@"buttonId": self.lastUsage, @"source": @"hid"});
-            self.lastUsage = nil;
+        NSString *prevUsage = ctx ? ctx.lastUsage : self.lastUsage;
+        if (prevUsage) {
+            NSMutableDictionary *upPayload = [@{@"buttonId": prevUsage, @"source": @"hid"} mutableCopy];
+            if (uuidKey.length > 0) upPayload[@"peripheralUuid"] = uuidKey;
+            Emit(@"button_up", upPayload);
+            if (ctx) ctx.lastUsage = nil;
+            else self.lastUsage = nil;
         }
         return;
     }
-    [self emitButtonDownAndTriggerDiscoveryForCanonicalCode:event.canonicalButton];
+    [self emitButtonDownAndTriggerDiscoveryForCanonicalCode:event.canonicalButton peripheralUUID:uuidKey];
 }
 
 - (void)handleHIDUsagePage:(uint32_t)usagePage usage:(uint32_t)usage value:(CFIndex)value {
@@ -1363,18 +2021,34 @@ static CGEventRef KeyboardEventCallback(
     if (usage > 0xFFFFU) return;
     uint8_t canonical = KKGoogleCanonicalButtonForHIDUsage(usagePage, (uint16_t)usage);
     if (canonical == 0) return;
+    NSString *uuidKey = device
+        ? NormalizedUUIDString(self.matchedHIDMetadataByDevice[[NSValue valueWithPointer:device]][@"peripheralUuid"])
+        : nil;
+    KKRemotePeripheralContext *ctx = uuidKey.length > 0 ? self.remoteContextsByUUID[uuidKey] : nil;
+
     self.hidDevicePresent = YES;
-    if (!self.peripheral && !self.connectAttemptPending && !self.discoveryTimer && !self.stopped && [self isBluetoothPoweredOn]) {
+    if (ctx) {
+        if (!ctx.peripheral && !ctx.connectAttemptPending && !self.stopped && [self isBluetoothPoweredOn]) {
+            [self pollOrScanForRemote];
+            if (!ctx.peripheral && !self.discoveryTimer) {
+                [self startDiscoveryWindowWithDuration:15.0];
+            }
+        }
+    } else if (!self.peripheral && !self.connectAttemptPending && !self.discoveryTimer && !self.stopped && [self isBluetoothPoweredOn]) {
         [self startDiscoveryWindowWithDuration:15.0];
     }
     if (value != 0) {
-        [self emitButtonDownAndTriggerDiscoveryForCanonicalCode:canonical];
+        [self emitButtonDownAndTriggerDiscoveryForCanonicalCode:canonical peripheralUUID:uuidKey];
         return;
     }
     NSString *buttonID = [NSString stringWithFormat:@"%02X", canonical];
-    if ([self.lastUsage isEqualToString:buttonID]) {
-        Emit(@"button_up", @{@"buttonId": self.lastUsage, @"source": @"hid"});
-        self.lastUsage = nil;
+    NSString *prevUsage = ctx ? ctx.lastUsage : self.lastUsage;
+    if ([prevUsage isEqualToString:buttonID]) {
+        NSMutableDictionary *upPayload = [@{@"buttonId": prevUsage, @"source": @"hid"} mutableCopy];
+        if (uuidKey.length > 0) upPayload[@"peripheralUuid"] = uuidKey;
+        Emit(@"button_up", upPayload);
+        if (ctx) ctx.lastUsage = nil;
+        else self.lastUsage = nil;
     }
 }
 
@@ -1387,7 +2061,7 @@ static CGEventRef KeyboardEventCallback(
         case CBManagerStateUnauthorized:
             Emit(@"permission_required", @{@"permission": @"bluetooth"});
             break;
-        case CBManagerStatePoweredOff:
+        case CBManagerStatePoweredOff: {
             [self stopDiscoveryTimer];
             self.scanningEmitted = NO;
             [central stopScan];
@@ -1395,10 +2069,25 @@ static CGEventRef KeyboardEventCallback(
             [self.keepAliveTimer invalidate];
             self.keepAliveTimer = nil;
             self.keepCaptureOpen = NO;
+            self.capturingPeripheralUUID = nil;
+            NSMutableArray<NSString *> *toRemove = [NSMutableArray array];
+            for (NSString *uuidKey in self.remoteContextsByUUID) {
+                KKRemotePeripheralContext *ctx = self.remoteContextsByUUID[uuidKey];
+                [ctx resetBLEAndATVVState];
+                ctx.peripheral = nil;
+                if (ctx.hidDeviceKeys.count == 0) {
+                    [toRemove addObject:uuidKey];
+                }
+            }
+            [self.remoteContextsByUUID removeObjectsForKeys:toRemove];
+            if (self.activePeripheralUUID.length > 0 && self.remoteContextsByUUID[self.activePeripheralUUID] == nil) {
+                self.activePeripheralUUID = nil;
+            }
             [self resetATVVState];
             self.peripheral = nil;
             Emit(@"bluetooth_off", @{});
             break;
+        }
         case CBManagerStateUnsupported:
             Emit(@"unsupported_platform", @{});
             break;
@@ -1407,8 +2096,17 @@ static CGEventRef KeyboardEventCallback(
     }
 }
 
+- (BOOL)discoveryShouldStop {
+#ifdef KKMIC_HELPER_TESTING
+    if (gTestingHelper == self && !self.central) {
+        return self.peripheral != nil;
+    }
+#endif
+    return [self hasAnyConnectedOrConnectingPeripheral] && ![self hasUnconnectedMatchedHIDRemote];
+}
+
 - (void)startDiscoveryTimer {
-    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) {
+    if (self.stopped || ![self isBluetoothPoweredOn] || [self discoveryShouldStop]) {
         [self stopDiscoveryTimer];
         return;
     }
@@ -1416,7 +2114,7 @@ static CGEventRef KeyboardEventCallback(
     __weak RemoteHelper *weakSelf = self;
     self.discoveryTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
         RemoteHelper *helper = weakSelf;
-        if (!helper || helper.stopped || ![helper isBluetoothPoweredOn] || helper.peripheral) {
+        if (!helper || helper.stopped || ![helper isBluetoothPoweredOn] || [helper discoveryShouldStop]) {
             [helper stopDiscoveryTimer];
             return;
         }
@@ -1441,28 +2139,70 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (BOOL)isRememberedATVVPeripheral:(CBPeripheral *)peripheral {
-    NSString *uuidString = peripheral.identifier.UUIDString;
-    if (uuidString.length == 0) return NO;
-    NSString *verifiedUUIDString = [[self preferencesStore] stringForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
-    return verifiedUUIDString.length > 0 &&
-        [verifiedUUIDString caseInsensitiveCompare:uuidString] == NSOrderedSame;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    if (uuidKey.length == 0) return NO;
+    NSUserDefaults *defaults = [self preferencesStore];
+    NSArray *verifiedList = [defaults arrayForKey:kKnownChromecastPeripheralATVVVerifiedUUIDsKey];
+    if ([verifiedList isKindOfClass:[NSArray class]]) {
+        for (id entry in verifiedList) {
+            NSString *norm = NormalizedUUIDString(entry);
+            if (norm.length > 0 && [norm isEqualToString:uuidKey]) {
+                return YES;
+            }
+        }
+    }
+    NSString *verifiedUUIDString = NormalizedUUIDString([defaults stringForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey]);
+    return verifiedUUIDString.length > 0 && [verifiedUUIDString isEqualToString:uuidKey];
+}
+
+- (NSArray<CBPeripheral *> *)retrieveKnownChromecastPeripherals {
+    if (!self.central) return @[];
+    NSMutableOrderedSet<NSString *> *uuidStrings = [NSMutableOrderedSet orderedSet];
+    NSMutableSet<NSString *> *hidUUIDStrings = [NSMutableSet set];
+    for (NSDictionary *meta in self.matchedHIDMetadataByDevice.allValues) {
+        NSString *norm = NormalizedUUIDString(meta[@"peripheralUuid"]);
+        if (norm.length > 0) {
+            [uuidStrings addObject:norm];
+            [hidUUIDStrings addObject:norm];
+        }
+    }
+    NSUserDefaults *defaults = [self preferencesStore];
+    NSArray *savedList = [defaults arrayForKey:kKnownChromecastPeripheralUUIDsKey];
+    if ([savedList isKindOfClass:[NSArray class]]) {
+        for (id entry in savedList) {
+            NSString *norm = NormalizedUUIDString(entry);
+            if (norm.length > 0) [uuidStrings addObject:norm];
+        }
+    }
+    NSString *legacyLast = NormalizedUUIDString([defaults stringForKey:kLastChromecastPeripheralUUIDKey]);
+    if (legacyLast.length > 0) [uuidStrings addObject:legacyLast];
+
+    if (uuidStrings.count == 0) return @[];
+    NSMutableArray<NSUUID *> *nsUUIDs = [NSMutableArray arrayWithCapacity:uuidStrings.count];
+    for (NSString *s in uuidStrings) {
+        NSUUID *parsed = [[NSUUID alloc] initWithUUIDString:s];
+        if (parsed) [nsUUIDs addObject:parsed];
+    }
+    if (nsUUIDs.count == 0) return @[];
+
+    NSArray<CBPeripheral *> *peripherals = [self.central retrievePeripheralsWithIdentifiers:nsUUIDs];
+    BOOL hidPresent = [self refreshHIDDevicePresence];
+    NSMutableArray<CBPeripheral *> *matched = [NSMutableArray array];
+    for (CBPeripheral *candidate in peripherals) {
+        if ([self isExcludedRemoteName:candidate.name]) continue;
+        NSString *candidateUUID = NormalizedUUIDString(candidate.identifier.UUIDString);
+        if ([self isChromecastRemote:candidate] ||
+            [self isRememberedATVVPeripheral:candidate] ||
+            (candidateUUID.length > 0 && [hidUUIDStrings containsObject:candidateUUID]) ||
+            (candidate.name.length == 0 && hidPresent)) {
+            [matched addObject:candidate];
+        }
+    }
+    return [matched copy];
 }
 
 - (CBPeripheral *)retrieveKnownChromecastPeripheral {
-    NSString *savedUUIDString = [[self preferencesStore] stringForKey:kLastChromecastPeripheralUUIDKey];
-    if (savedUUIDString.length == 0) return nil;
-    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:savedUUIDString];
-    if (!uuid) return nil;
-    NSArray<CBPeripheral *> *peripherals = [self.central retrievePeripheralsWithIdentifiers:@[uuid]];
-    for (CBPeripheral *candidate in peripherals) {
-        if ([self isExcludedRemoteName:candidate.name]) continue;
-        if ([self isChromecastRemote:candidate] ||
-            [self isRememberedATVVPeripheral:candidate] ||
-            (candidate.name.length == 0 && [self refreshHIDDevicePresence])) {
-            return candidate;
-        }
-    }
-    return nil;
+    return [self retrieveKnownChromecastPeripherals].firstObject;
 }
 
 - (void)rememberChromecastPeripheral:(CBPeripheral *)peripheral {
@@ -1470,42 +2210,97 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)rememberChromecastPeripheral:(CBPeripheral *)peripheral atvvVerified:(BOOL)atvvVerified {
-    NSString *uuidString = peripheral.identifier.UUIDString;
-    if (uuidString.length == 0) return;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    if (uuidKey.length == 0) return;
     NSUserDefaults *defaults = [self preferencesStore];
-    [defaults setObject:uuidString forKey:kLastChromecastPeripheralUUIDKey];
-    if (atvvVerified) {
-        [defaults setObject:uuidString forKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
-    } else {
-        NSString *existingVerified = [defaults stringForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
-        if (existingVerified.length > 0 &&
-            [existingVerified caseInsensitiveCompare:uuidString] != NSOrderedSame) {
-            [defaults removeObjectForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
+    [defaults setObject:uuidKey forKey:kLastChromecastPeripheralUUIDKey];
+
+    NSMutableArray<NSString *> *known = [NSMutableArray array];
+    [known addObject:uuidKey];
+    NSArray *existing = [defaults arrayForKey:kKnownChromecastPeripheralUUIDsKey];
+    if ([existing isKindOfClass:[NSArray class]]) {
+        for (id entry in existing) {
+            NSString *norm = NormalizedUUIDString(entry);
+            if (norm.length > 0 && ![known containsObject:norm] && known.count < 8) {
+                [known addObject:norm];
+            }
         }
+    }
+    [defaults setObject:[known copy] forKey:kKnownChromecastPeripheralUUIDsKey];
+
+    if (atvvVerified) {
+        [defaults setObject:uuidKey forKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
+        NSMutableArray<NSString *> *verified = [NSMutableArray array];
+        [verified addObject:uuidKey];
+        NSArray *existingVerified = [defaults arrayForKey:kKnownChromecastPeripheralATVVVerifiedUUIDsKey];
+        if ([existingVerified isKindOfClass:[NSArray class]]) {
+            for (id entry in existingVerified) {
+                NSString *norm = NormalizedUUIDString(entry);
+                if (norm.length > 0 && ![verified containsObject:norm] && verified.count < 8) {
+                    [verified addObject:norm];
+                }
+            }
+        }
+        [defaults setObject:[verified copy] forKey:kKnownChromecastPeripheralATVVVerifiedUUIDsKey];
     }
     [defaults synchronize];
 }
 
 - (void)forgetChromecastPeripheral:(CBPeripheral *)peripheral {
-    NSString *uuidString = peripheral.identifier.UUIDString;
-    if (uuidString.length == 0) return;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    if (uuidKey.length == 0) return;
     NSUserDefaults *defaults = [self preferencesStore];
-    NSString *savedUUIDString = [defaults stringForKey:kLastChromecastPeripheralUUIDKey];
-    if (savedUUIDString.length > 0 &&
-        [savedUUIDString caseInsensitiveCompare:uuidString] == NSOrderedSame) {
+
+    NSMutableArray<NSString *> *known = [NSMutableArray array];
+    NSArray *existing = [defaults arrayForKey:kKnownChromecastPeripheralUUIDsKey];
+    if ([existing isKindOfClass:[NSArray class]]) {
+        for (id entry in existing) {
+            NSString *norm = NormalizedUUIDString(entry);
+            if (norm.length > 0 && ![norm isEqualToString:uuidKey] && ![known containsObject:norm]) {
+                [known addObject:norm];
+            }
+        }
+    }
+    if (known.count > 0) {
+        [defaults setObject:[known copy] forKey:kKnownChromecastPeripheralUUIDsKey];
+    } else {
+        [defaults removeObjectForKey:kKnownChromecastPeripheralUUIDsKey];
+    }
+
+    NSString *savedUUIDString = NormalizedUUIDString([defaults stringForKey:kLastChromecastPeripheralUUIDKey]);
+    if (savedUUIDString.length > 0 && [savedUUIDString isEqualToString:uuidKey]) {
         [defaults removeObjectForKey:kLastChromecastPeripheralUUIDKey];
     }
-    NSString *verifiedUUIDString = [defaults stringForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
-    if (verifiedUUIDString.length > 0 &&
-        [verifiedUUIDString caseInsensitiveCompare:uuidString] == NSOrderedSame) {
+
+    NSMutableArray<NSString *> *verified = [NSMutableArray array];
+    NSArray *existingVerified = [defaults arrayForKey:kKnownChromecastPeripheralATVVVerifiedUUIDsKey];
+    if ([existingVerified isKindOfClass:[NSArray class]]) {
+        for (id entry in existingVerified) {
+            NSString *norm = NormalizedUUIDString(entry);
+            if (norm.length > 0 && ![norm isEqualToString:uuidKey] && ![verified containsObject:norm]) {
+                [verified addObject:norm];
+            }
+        }
+    }
+    if (verified.count > 0) {
+        [defaults setObject:[verified copy] forKey:kKnownChromecastPeripheralATVVVerifiedUUIDsKey];
+    } else {
+        [defaults removeObjectForKey:kKnownChromecastPeripheralATVVVerifiedUUIDsKey];
+    }
+
+    NSString *verifiedUUIDString = NormalizedUUIDString([defaults stringForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey]);
+    if (verifiedUUIDString.length > 0 && [verifiedUUIDString isEqualToString:uuidKey]) {
         [defaults removeObjectForKey:kLastChromecastPeripheralATVVVerifiedUUIDKey];
     }
     [defaults synchronize];
 }
 
 - (void)discoverRemote {
-    NSString *savedUUID = [[self preferencesStore] stringForKey:kLastChromecastPeripheralUUIDKey];
-    NSTimeInterval initialDuration = (savedUUID.length > 0) ? 15.0 : 60.0;
+    NSUserDefaults *defaults = [self preferencesStore];
+    NSString *savedUUID = [defaults stringForKey:kLastChromecastPeripheralUUIDKey];
+    NSArray *knownList = [defaults arrayForKey:kKnownChromecastPeripheralUUIDsKey];
+    BOOL hasKnown = savedUUID.length > 0 || ([knownList isKindOfClass:[NSArray class]] && knownList.count > 0);
+    NSTimeInterval initialDuration = hasKnown ? 15.0 : 60.0;
     [self startDiscoveryWindowWithDuration:initialDuration];
 }
 
@@ -1527,104 +2322,119 @@ static CGEventRef KeyboardEventCallback(
         }
     }
 #endif
-    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) {
+    if (self.stopped || ![self isBluetoothPoweredOn] || [self discoveryShouldStop]) {
         [self stopDiscoveryTimer];
         return;
     }
     if (duration <= 0) duration = 15.0;
     [self pollOrScanForRemote];
-    if (self.peripheral) return;
+    if ([self discoveryShouldStop]) return;
 
     [self startDiscoveryTimer];
     [self.discoveryWindowTimer invalidate];
     __weak RemoteHelper *weakSelf = self;
     self.discoveryWindowTimer = [NSTimer scheduledTimerWithTimeInterval:duration repeats:NO block:^(NSTimer *timer) {
         RemoteHelper *helper = weakSelf;
-        if (!helper || helper.stopped || helper.peripheral) return;
+        if (!helper || helper.stopped) return;
         [helper stopDiscoveryTimer];
         if (helper.central.isScanning) [helper.central stopScan];
         helper.scanningEmitted = NO;
-        Emit(@"remote_standby", @{});
+        if (![helper hasAnyConnectedPeripheral]) {
+            Emit(@"remote_standby", @{});
+        }
     }];
 }
 
 - (void)pollOrScanForRemote {
-    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) return;
+    if (self.stopped || ![self isBluetoothPoweredOn]) return;
+    if (!self.central) return;
     [self refreshHIDDevicePresence];
     CBUUID *atvvService = [CBUUID UUIDWithString:ATVVServiceUUID];
     CBUUID *hidService = [CBUUID UUIDWithString:@"1812"];
-    CBPeripheral *matched = nil;
-    BOOL matchedViaATVV = NO;
+
+    NSMutableSet<NSString *> *hidUUIDs = [NSMutableSet set];
+    for (NSDictionary *meta in self.matchedHIDMetadataByDevice.allValues) {
+        NSString *norm = NormalizedUUIDString(meta[@"peripheralUuid"]);
+        if (norm.length > 0) [hidUUIDs addObject:norm];
+    }
+
+    NSMutableOrderedSet<NSString *> *queuedUUIDs = [NSMutableOrderedSet orderedSet];
+    NSMutableArray<CBPeripheral *> *candidates = [NSMutableArray array];
+    NSMutableSet<NSString *> *atvvMatchedUUIDs = [NSMutableSet set];
+
+    void (^enqueueIfEligible)(CBPeripheral *, BOOL) = ^(CBPeripheral *candidate, BOOL viaATVV) {
+        if (!candidate) return;
+        if ([self isExcludedRemoteName:candidate.name]) return;
+        NSString *uuidKey = NormalizedUUIDString(candidate.identifier.UUIDString);
+        if (uuidKey.length == 0 || [queuedUUIDs containsObject:uuidKey]) return;
+        KKRemotePeripheralContext *existing = self.remoteContextsByUUID[uuidKey];
+        if (existing && existing.peripheral &&
+            (existing.peripheral.state == CBPeripheralStateConnected || existing.connectAttemptPending)) {
+            return;
+        }
+        [queuedUUIDs addObject:uuidKey];
+        [candidates addObject:candidate];
+        if (viaATVV) [atvvMatchedUUIDs addObject:uuidKey];
+    };
 
     NSArray<CBPeripheral *> *atvvConnected = [self.central retrieveConnectedPeripheralsWithServices:@[atvvService]];
-    if (atvvConnected.count > 0) {
-        NSString *savedUUIDString = [[self preferencesStore] stringForKey:kLastChromecastPeripheralUUIDKey];
-        for (CBPeripheral *candidate in atvvConnected) {
-            if ([self isExcludedRemoteName:candidate.name]) continue;
-            if (savedUUIDString.length > 0 &&
-                [candidate.identifier.UUIDString caseInsensitiveCompare:savedUUIDString] == NSOrderedSame) {
-                matched = candidate;
-                break;
-            }
-        }
-        if (!matched) {
-            for (CBPeripheral *candidate in atvvConnected) {
-                if ([self isExcludedRemoteName:candidate.name]) continue;
-                if ([self isChromecastRemote:candidate]) {
-                    matched = candidate;
-                    break;
-                }
-            }
-        }
-        if (!matched) {
-            for (CBPeripheral *candidate in atvvConnected) {
-                if (![self isExcludedRemoteName:candidate.name]) {
-                    matched = candidate;
-                    break;
-                }
-            }
-        }
-        matchedViaATVV = (matched != nil);
+    for (CBPeripheral *candidate in atvvConnected) {
+        enqueueIfEligible(candidate, YES);
     }
 
-    if (!matched) {
-        NSArray<CBUUID *> *queryServices = @[
-            atvvService,
-            hidService,
-            [CBUUID UUIDWithString:@"180A"],
-            [CBUUID UUIDWithString:@"180F"],
-            [CBUUID UUIDWithString:@"1800"]
-        ];
-        NSArray<CBPeripheral *> *connected = [self.central retrieveConnectedPeripheralsWithServices:queryServices];
-        for (CBPeripheral *candidate in connected) {
-            if ([self isExcludedRemoteName:candidate.name]) continue;
-            if ([self isChromecastRemote:candidate]) {
-                matched = candidate;
-                break;
-            }
-        }
+    for (CBPeripheral *candidate in candidates) {
+        NSString *uuidKey = NormalizedUUIDString(candidate.identifier.UUIDString);
+        BOOL viaATVV = (uuidKey.length > 0 && [atvvMatchedUUIDs containsObject:uuidKey]);
+        [self connectPeripheral:candidate matchedViaATVV:viaATVV];
     }
 
-    if (!matched) {
-        CBPeripheral *known = [self retrieveKnownChromecastPeripheral];
-        if (known) {
-            matched = known;
-            matchedViaATVV = [self isRememberedATVVPeripheral:known];
-        }
-    }
-
-    if (matched) {
+    if ([self discoveryShouldStop]) {
         [self stopDiscoveryTimer];
         if (self.central.isScanning) [self.central stopScan];
         self.scanningEmitted = NO;
-        [self connectPeripheral:matched matchedViaATVV:matchedViaATVV];
         return;
     }
+
+    [candidates removeAllObjects];
+
+    NSArray<CBUUID *> *queryServices = @[
+        atvvService,
+        hidService,
+        [CBUUID UUIDWithString:@"180A"],
+        [CBUUID UUIDWithString:@"180F"],
+        [CBUUID UUIDWithString:@"1800"]
+    ];
+    NSArray<CBPeripheral *> *connected = [self.central retrieveConnectedPeripheralsWithServices:queryServices];
+    for (CBPeripheral *candidate in connected) {
+        NSString *uuidKey = NormalizedUUIDString(candidate.identifier.UUIDString);
+        if ([self isChromecastRemote:candidate] ||
+            (uuidKey.length > 0 && [hidUUIDs containsObject:uuidKey])) {
+            enqueueIfEligible(candidate, [self isRememberedATVVPeripheral:candidate]);
+        }
+    }
+
+    for (CBPeripheral *known in [self retrieveKnownChromecastPeripherals]) {
+        enqueueIfEligible(known, [self isRememberedATVVPeripheral:known]);
+    }
+
+    for (CBPeripheral *candidate in candidates) {
+        NSString *uuidKey = NormalizedUUIDString(candidate.identifier.UUIDString);
+        BOOL viaATVV = (uuidKey.length > 0 && [atvvMatchedUUIDs containsObject:uuidKey]);
+        [self connectPeripheral:candidate matchedViaATVV:viaATVV];
+    }
+
+    if ([self discoveryShouldStop]) {
+        [self stopDiscoveryTimer];
+        if (self.central.isScanning) [self.central stopScan];
+        self.scanningEmitted = NO;
+        return;
+    }
+
     if (!self.central.isScanning) {
         [self.central scanForPeripheralsWithServices:@[atvvService, hidService]
                                              options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @NO}];
     }
-    if (!self.scanningEmitted) {
+    if (![self hasAnyConnectedPeripheral] && !self.scanningEmitted) {
         self.scanningEmitted = YES;
         Emit(@"scanning", @{});
     }
@@ -1663,9 +2473,50 @@ static CGEventRef KeyboardEventCallback(
     return NO;
 }
 
+- (void)emitEvent:(NSString *)type fields:(NSDictionary *)fields withPeripheralUUID:(NSString *)uuidKey {
+    if (uuidKey.length == 0) {
+        Emit(type, fields);
+        return;
+    }
+    NSMutableDictionary *mutable = fields ? [fields mutableCopy] : [NSMutableDictionary dictionary];
+    mutable[@"peripheralUuid"] = uuidKey;
+    Emit(type, [mutable copy]);
+}
+
+- (void)promoteFallbackActiveContextExcluding:(NSString *)excludedUUID {
+    KKRemotePeripheralContext *readyConnected = nil;
+    KKRemotePeripheralContext *anyConnected = nil;
+    KKRemotePeripheralContext *anyHID = nil;
+    for (KKRemotePeripheralContext *candidate in self.remoteContextsByUUID.allValues) {
+        if (excludedUUID.length > 0 && [candidate.uuidKey isEqualToString:excludedUUID]) continue;
+        if (candidate.peripheral && candidate.peripheral.state == CBPeripheralStateConnected) {
+            if ([candidate isATVVReady] && !readyConnected) readyConnected = candidate;
+            if (!anyConnected) anyConnected = candidate;
+        } else if (candidate.hidDeviceKeys.count > 0 && !anyHID) {
+            anyHID = candidate;
+        }
+    }
+    KKRemotePeripheralContext *replacement = readyConnected ?: (anyConnected ?: anyHID);
+    if (replacement) {
+        [self activateContext:replacement];
+    } else {
+        self.activePeripheralUUID = nil;
+        self.peripheral = nil;
+        [self resetATVVState];
+    }
+}
+
 - (void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *,id> *)advertisementData RSSI:(NSNumber *)RSSI {
-    if (self.stopped || self.peripheral || !peripheral) return;
+    if (self.stopped || !peripheral) return;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    if (uuidKey.length > 0) {
+        KKRemotePeripheralContext *existing = self.remoteContextsByUUID[uuidKey];
+        if (existing && existing.peripheral &&
+            (existing.peripheral.state == CBPeripheralStateConnected || existing.connectAttemptPending)) {
+            return;
+        }
+    }
     NSString *advertisedName = [advertisementData[CBAdvertisementDataLocalNameKey] isKindOfClass:[NSString class]]
         ? advertisementData[CBAdvertisementDataLocalNameKey] : @"";
     if ([self isExcludedRemoteName:peripheral.name] || [self isExcludedRemoteName:advertisedName]) {
@@ -1675,10 +2526,12 @@ static CGEventRef KeyboardEventCallback(
         [self matchesKnownRemoteName:advertisedName];
     BOOL advertisesATVV = [self advertisementDataContainsATVVService:advertisementData];
     if (!matchesName && !advertisesATVV) return;
-    [self stopDiscoveryTimer];
-    self.scanningEmitted = NO;
-    [central stopScan];
     [self connectPeripheral:peripheral matchedViaATVV:advertisesATVV];
+    if ([self discoveryShouldStop]) {
+        [self stopDiscoveryTimer];
+        self.scanningEmitted = NO;
+        [central stopScan];
+    }
 }
 
 - (void)resetATVVState {
@@ -1740,23 +2593,43 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)connectPeripheral:(CBPeripheral *)peripheral matchedViaATVV:(BOOL)matchedViaATVV {
-    if (!peripheral || self.peripheral == peripheral) return;
+    if (!peripheral) return;
     if ([self isExcludedRemoteName:peripheral.name]) return;
-    [self stopDiscoveryTimer];
-    self.scanningEmitted = NO;
-    if (self.peripheral) [self.central cancelPeripheralConnection:self.peripheral];
-    [self resetATVVState];
-    self.peripheral = peripheral;
-    self.peripheralMatchedViaATVV = matchedViaATVV;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    if (uuidKey.length == 0) return;
+
+    KKRemotePeripheralContext *ctx = [self ensureContextForUUID:uuidKey];
+    if (ctx.peripheral == peripheral &&
+        (peripheral.state == CBPeripheralStateConnected || ctx.connectAttemptPending)) {
+        return;
+    }
+    if (ctx.peripheral && ctx.peripheral != peripheral) {
+        [self.central cancelPeripheralConnection:ctx.peripheral];
+    }
+    [ctx resetBLEAndATVVState];
+    ctx.peripheral = peripheral;
+    ctx.matchedViaATVV = matchedViaATVV;
     peripheral.delegate = self;
+
+    if (self.activePeripheralUUID.length == 0) {
+        [self activateContext:ctx];
+    }
+
     NSString *displayName = peripheral.name.length > 0 ? peripheral.name : @"Chromecast Voice Remote";
-    NSString *peripheralUuid = peripheral.identifier.UUIDString ?: @"";
     if (peripheral.state == CBPeripheralStateConnected) {
-        self.connectAttemptPending = NO;
-        self.connectAttemptGeneration++;
+        ctx.connectAttemptPending = NO;
+        ctx.connectAttemptGeneration++;
         self.scanRetryCount = 0;
-        [self rememberChromecastPeripheral:peripheral atvvVerified:self.peripheralMatchedViaATVV];
-        Emit(@"ble_connected", @{@"name": displayName, @"peripheralUuid": peripheralUuid});
+        [self rememberChromecastPeripheral:peripheral atvvVerified:ctx.matchedViaATVV];
+        Emit(@"ble_connected", @{@"name": displayName, @"peripheralUuid": ctx.uuidKey});
+        if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+            [self activateContext:ctx];
+        }
+        if ([self discoveryShouldStop]) {
+            [self stopDiscoveryTimer];
+            if (self.central.isScanning) [self.central stopScan];
+            self.scanningEmitted = NO;
+        }
         [peripheral discoverServices:@[
             [CBUUID UUIDWithString:ATVVServiceUUID],
             [CBUUID UUIDWithString:BatteryServiceUUID],
@@ -1764,33 +2637,53 @@ static CGEventRef KeyboardEventCallback(
         ]];
         return;
     }
-    self.connectAttemptPending = YES;
-    NSUInteger generation = ++self.connectAttemptGeneration;
+    ctx.connectAttemptPending = YES;
+    NSUInteger generation = ++ctx.connectAttemptGeneration;
     [self.central connectPeripheral:peripheral options:nil];
-    Emit(@"connecting", @{@"name": displayName});
+    if (![self hasAnyConnectedPeripheral]) {
+        Emit(@"connecting", @{@"name": displayName, @"peripheralUuid": ctx.uuidKey});
+    }
     __weak RemoteHelper *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         RemoteHelper *helper = weakSelf;
-        if (!helper || helper.stopped || !helper.connectAttemptPending ||
-            helper.connectAttemptGeneration != generation || helper.peripheral != peripheral) return;
-        helper.connectAttemptPending = NO;
-        Emit(@"device_error", @{@"message": @"Bluetooth connection timed out; retrying"});
+        if (!helper || helper.stopped) return;
+        KKRemotePeripheralContext *currentCtx = helper.remoteContextsByUUID[uuidKey];
+        if (!currentCtx || !currentCtx.connectAttemptPending ||
+            currentCtx.connectAttemptGeneration != generation || currentCtx.peripheral != peripheral) return;
+        currentCtx.connectAttemptPending = NO;
+        Emit(@"device_error", @{@"message": @"Bluetooth connection timed out; retrying", @"peripheralUuid": uuidKey});
         [helper.central cancelPeripheralConnection:peripheral];
-        helper.peripheral = nil;
-        [helper resetATVVState];
+        [currentCtx resetBLEAndATVVState];
+        currentCtx.peripheral = nil;
+        if (currentCtx.hidDeviceKeys.count == 0) {
+            [helper.remoteContextsByUUID removeObjectForKey:uuidKey];
+        }
+        if ([helper.activePeripheralUUID isEqualToString:uuidKey]) {
+            [helper promoteFallbackActiveContextExcluding:uuidKey];
+        }
         [helper retryScan];
     });
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
-    if (peripheral != self.peripheral || self.stopped) return;
-    self.connectAttemptPending = NO;
-    self.connectAttemptGeneration++;
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx || self.stopped) return;
+    ctx.connectAttemptPending = NO;
+    ctx.connectAttemptGeneration++;
     self.scanRetryCount = 0;
-    [self rememberChromecastPeripheral:peripheral atvvVerified:self.peripheralMatchedViaATVV];
+    [self rememberChromecastPeripheral:peripheral atvvVerified:ctx.matchedViaATVV];
     NSString *displayName = peripheral.name.length > 0 ? peripheral.name : @"Chromecast Voice Remote";
-    NSString *peripheralUuid = peripheral.identifier.UUIDString ?: @"";
-    Emit(@"ble_connected", @{@"name": displayName, @"peripheralUuid": peripheralUuid});
+    Emit(@"ble_connected", @{@"name": displayName, @"peripheralUuid": ctx.uuidKey});
+    KKRemotePeripheralContext *activeCtx = [self activeContext];
+    if (!activeCtx || [activeCtx.uuidKey isEqualToString:ctx.uuidKey] ||
+        !activeCtx.peripheral || activeCtx.peripheral.state != CBPeripheralStateConnected) {
+        [self activateContext:ctx];
+    }
+    if ([self discoveryShouldStop]) {
+        [self stopDiscoveryTimer];
+        if (self.central.isScanning) [self.central stopScan];
+        self.scanningEmitted = NO;
+    }
     [peripheral discoverServices:@[
         [CBUUID UUIDWithString:ATVVServiceUUID],
         [CBUUID UUIDWithString:BatteryServiceUUID],
@@ -1800,28 +2693,61 @@ static CGEventRef KeyboardEventCallback(
 
 - (void)centralManager:(CBCentralManager *)central didFailToConnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
-    if (peripheral != self.peripheral) return;
-    [self resetATVVState];
-    Emit(@"device_error", @{@"message": error.localizedDescription ?: @"Bluetooth connection failed"});
-    self.peripheral = nil;
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx) return;
+    NSString *uuidKey = ctx.uuidKey;
+    [ctx resetBLEAndATVVState];
+    ctx.peripheral = nil;
+    if (ctx.hidDeviceKeys.count == 0) {
+        [self.remoteContextsByUUID removeObjectForKey:uuidKey];
+    }
+    if ([self.activePeripheralUUID isEqualToString:uuidKey]) {
+        [self promoteFallbackActiveContextExcluding:uuidKey];
+    }
+    Emit(@"device_error", @{
+        @"message": error.localizedDescription ?: @"Bluetooth connection failed",
+        @"peripheralUuid": uuidKey
+    });
     [self retryScan];
 }
 
 - (void)centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
-    if (peripheral != self.peripheral) return;
-    [self cancelMicrophoneOpenTimers];
-    [self.keepAliveTimer invalidate];
-    self.keepAliveTimer = nil;
-    self.keepCaptureOpen = NO;
-    [self resetATVVState];
-    self.peripheral = nil;
-    Emit(@"ble_disconnected", @{@"message": error.localizedDescription ?: @""});
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx) return;
+    NSString *uuidKey = ctx.uuidKey;
+    BOOL wasCapturing = (self.capturingPeripheralUUID.length > 0 &&
+                         [self.capturingPeripheralUUID isEqualToString:uuidKey]);
+    if (wasCapturing) {
+        ATVVCaptureGate gate = self.captureGate;
+        ATVVCaptureDisable(&gate);
+        self.captureGate = gate;
+        [self cancelMicrophoneOpenTimers];
+        [self.keepAliveTimer invalidate];
+        self.keepAliveTimer = nil;
+        self.keepCaptureOpen = NO;
+        self.capturingPeripheralUUID = nil;
+    }
+    [ctx resetBLEAndATVVState];
+    ctx.peripheral = nil;
+    if (ctx.hidDeviceKeys.count == 0) {
+        [self.remoteContextsByUUID removeObjectForKey:uuidKey];
+    } else {
+        [self recomputeProfileForContext:ctx];
+    }
+    if ([self.activePeripheralUUID isEqualToString:uuidKey]) {
+        [self promoteFallbackActiveContextExcluding:uuidKey];
+    }
+    Emit(@"ble_disconnected", @{
+        @"message": error.localizedDescription ?: @"",
+        @"peripheralUuid": uuidKey
+    });
     if (!self.stopped) [self retryScan];
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
-    if (peripheral != self.peripheral) return;
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx) return;
     CBUUID *target = [CBUUID UUIDWithString:ATVVServiceUUID];
     CBUUID *batteryUUID = [CBUUID UUIDWithString:BatteryServiceUUID];
     CBUUID *disUUID = [CBUUID UUIDWithString:DeviceInfoServiceUUID];
@@ -1837,10 +2763,13 @@ static CGEventRef KeyboardEventCallback(
         if (!error && !service) {
             [self forgetChromecastPeripheral:peripheral];
         }
-        [self failCurrentPeripheral:error.localizedDescription ?: @"ATVV service was not found after connection"];
+        [self failContext:ctx message:error.localizedDescription ?: @"ATVV service was not found after connection"];
         return;
     }
-    self.peripheralMatchedViaATVV = YES;
+    ctx.matchedViaATVV = YES;
+    if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        self.peripheralMatchedViaATVV = YES;
+    }
     [self rememberChromecastPeripheral:peripheral atvvVerified:YES];
     [peripheral discoverCharacteristics:@[
         [CBUUID UUIDWithString:ATVVCommandUUID],
@@ -1862,12 +2791,16 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverCharacteristicsForService:(CBService *)service error:(NSError *)error {
-    if (peripheral != self.peripheral) return;
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx) return;
     if ([service.UUID isEqual:[CBUUID UUIDWithString:BatteryServiceUUID]]) {
         if (error) return;
         for (CBCharacteristic *characteristic in service.characteristics) {
             if ([characteristic.UUID isEqual:[CBUUID UUIDWithString:BatteryLevelUUID]]) {
-                self.batteryCharacteristic = characteristic;
+                ctx.batteryCharacteristic = characteristic;
+                if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+                    self.batteryCharacteristic = characteristic;
+                }
                 [peripheral readValueForCharacteristic:characteristic];
                 if (characteristic.properties & CBCharacteristicPropertyNotify) {
                     [peripheral setNotifyValue:YES forCharacteristic:characteristic];
@@ -1894,77 +2827,122 @@ static CGEventRef KeyboardEventCallback(
         return;
     }
     if (error) {
-        [self failCurrentPeripheral:error.localizedDescription ?: @"ATVV characteristic discovery failed"];
+        [self failContext:ctx message:error.localizedDescription ?: @"ATVV characteristic discovery failed"];
         return;
     }
     for (CBCharacteristic *characteristic in service.characteristics) {
         NSString *uuid = characteristic.UUID.UUIDString.uppercaseString;
         if ([uuid isEqualToString:ATVVCommandUUID]) {
-            self.commandCharacteristic = characteristic;
+            ctx.commandCharacteristic = characteristic;
             if (characteristic.properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate)) {
                 [peripheral setNotifyValue:YES forCharacteristic:characteristic];
             }
         } else if ([uuid isEqualToString:ATVVAudioUUID]) {
-            self.audioCharacteristic = characteristic;
+            ctx.audioCharacteristic = characteristic;
             [peripheral setNotifyValue:YES forCharacteristic:characteristic];
         } else if ([uuid isEqualToString:ATVVControlUUID]) {
-            self.controlCharacteristic = characteristic;
+            ctx.controlCharacteristic = characteristic;
             [peripheral setNotifyValue:YES forCharacteristic:characteristic];
         }
     }
-    if (!self.commandCharacteristic || !self.audioCharacteristic || !self.controlCharacteristic) {
-        [self failCurrentPeripheral:@"ATVV command/audio/control characteristics are incomplete"];
+    if (!ctx.commandCharacteristic || !ctx.audioCharacteristic || !ctx.controlCharacteristic) {
+        [self failContext:ctx message:@"ATVV command/audio/control characteristics are incomplete"];
         return;
     }
-    self.audioNotificationReady = self.audioCharacteristic.isNotifying;
-    self.controlNotificationReady = self.controlCharacteristic.isNotifying;
-    NSUInteger generation = ++self.capabilityHandshakeGeneration;
+    ctx.audioNotificationReady = ctx.audioCharacteristic.isNotifying;
+    ctx.controlNotificationReady = ctx.controlCharacteristic.isNotifying;
+    if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        self.commandCharacteristic = ctx.commandCharacteristic;
+        self.audioCharacteristic = ctx.audioCharacteristic;
+        self.controlCharacteristic = ctx.controlCharacteristic;
+        self.audioNotificationReady = ctx.audioNotificationReady;
+        self.controlNotificationReady = ctx.controlNotificationReady;
+    }
+    NSString *uuidKey = ctx.uuidKey;
+    NSUInteger generation = ++ctx.capabilityHandshakeGeneration;
     __weak RemoteHelper *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         RemoteHelper *helper = weakSelf;
-        if (!helper || helper.stopped || helper.capabilityHandshakeGeneration != generation || helper.capsVersion != 0) return;
-        [helper failCurrentPeripheral:@"ATVV notifications or capability negotiation timed out; reconnecting to the remote"];
+        if (!helper || helper.stopped) return;
+        KKRemotePeripheralContext *currentCtx = helper.remoteContextsByUUID[uuidKey];
+        if (!currentCtx || currentCtx.capabilityHandshakeGeneration != generation || currentCtx.capsVersion != 0) return;
+        [helper failContext:currentCtx message:@"ATVV notifications or capability negotiation timed out; reconnecting to the remote"];
     });
-    [self requestCapabilitiesIfReady];
+    [self requestCapabilitiesIfReadyForContext:ctx];
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)characteristic error:(NSError *)error {
-    if (peripheral != self.peripheral) return;
-    if (characteristic == self.batteryCharacteristic ||
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx) return;
+    if (characteristic == ctx.batteryCharacteristic ||
         [characteristic.UUID isEqual:[CBUUID UUIDWithString:BatteryLevelUUID]]) {
         return;
     }
     if (error) {
-        [self failCurrentPeripheral:error.localizedDescription ?: @"ATVV notification setup failed"];
+        [self failContext:ctx message:error.localizedDescription ?: @"ATVV notification setup failed"];
         return;
     }
-    if (characteristic == self.audioCharacteristic) self.audioNotificationReady = characteristic.isNotifying;
-    if (characteristic == self.controlCharacteristic) self.controlNotificationReady = characteristic.isNotifying;
-    [self requestCapabilitiesIfReady];
+    if (characteristic == ctx.audioCharacteristic) ctx.audioNotificationReady = characteristic.isNotifying;
+    if (characteristic == ctx.controlCharacteristic) ctx.controlNotificationReady = characteristic.isNotifying;
+    if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        self.audioNotificationReady = ctx.audioNotificationReady;
+        self.controlNotificationReady = ctx.controlNotificationReady;
+    }
+    [self requestCapabilitiesIfReadyForContext:ctx];
+}
+
+- (void)requestCapabilitiesIfReadyForContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx || self.stopped || ctx.capabilityRequestOutstanding || ctx.capsVersion != 0 ||
+        !ctx.peripheral || !ctx.commandCharacteristic || !ctx.audioNotificationReady || !ctx.controlNotificationReady) return;
+    ctx.capabilityRequestOutstanding = YES;
+    if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        self.capabilityRequestOutstanding = YES;
+    }
+    [self writeCommand:[NSData dataWithBytes:(uint8_t[]){0x0A,0x01,0x00,0x00,0x03,0x03} length:6] toContext:ctx];
 }
 
 - (void)requestCapabilitiesIfReady {
+    KKRemotePeripheralContext *active = [self activeContext];
+    if (active) {
+        [self requestCapabilitiesIfReadyForContext:active];
+        return;
+    }
     if (self.stopped || self.capabilityRequestOutstanding || self.capsVersion != 0 ||
         !self.peripheral || !self.commandCharacteristic || !self.audioNotificationReady || !self.controlNotificationReady) return;
     self.capabilityRequestOutstanding = YES;
     [self writeCommand:[NSData dataWithBytes:(uint8_t[]){0x0A,0x01,0x00,0x00,0x03,0x03} length:6]];
 }
 
+- (void)failContext:(KKRemotePeripheralContext *)ctx message:(NSString *)message {
+    NSMutableDictionary *payload = [@{@"message": message ?: @"ATVV connection failed"} mutableCopy];
+    if (ctx.uuidKey.length > 0) payload[@"peripheralUuid"] = ctx.uuidKey;
+    Emit(@"device_error", [payload copy]);
+    if (ctx.peripheral) [self.central cancelPeripheralConnection:ctx.peripheral];
+    else [self retryScan];
+}
+
 - (void)failCurrentPeripheral:(NSString *)message {
+    KKRemotePeripheralContext *active = [self activeContext];
+    if (active) {
+        [self failContext:active message:message];
+        return;
+    }
     Emit(@"device_error", @{@"message": message ?: @"ATVV connection failed"});
     if (self.peripheral) [self.central cancelPeripheralConnection:self.peripheral];
     else [self retryScan];
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic error:(NSError *)error {
-    if (peripheral != self.peripheral) return;
+    KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
+    if (!ctx) return;
     CBUUID *charUUID = characteristic.UUID;
-    if (characteristic == self.batteryCharacteristic ||
+    if (characteristic == ctx.batteryCharacteristic ||
         [charUUID isEqual:[CBUUID UUIDWithString:BatteryLevelUUID]]) {
         if (!error && characteristic.value.length >= 1) {
             const uint8_t *bytes = characteristic.value.bytes;
             NSInteger level = MIN(100, (NSInteger)bytes[0]);
-            Emit(@"battery_level", @{@"level": @(level)});
+            ctx.batteryLevel = @(level);
+            Emit(@"battery_level", @{@"level": @(level), @"peripheralUuid": ctx.uuidKey});
         }
         return;
     }
@@ -1975,32 +2953,161 @@ static CGEventRef KeyboardEventCallback(
         [charUUID isEqual:[CBUUID UUIDWithString:DISPnPIDUUID]]) {
         if (error || characteristic.value.length == 0) return;
         if ([charUUID isEqual:[CBUUID UUIDWithString:DISManufacturerNameUUID]]) {
-            self.disManufacturerName = TrimmedUTF8StringFromDISData(characteristic.value);
+            ctx.disManufacturerName = TrimmedUTF8StringFromDISData(characteristic.value);
         } else if ([charUUID isEqual:[CBUUID UUIDWithString:DISModelNumberUUID]]) {
-            self.disModelNumber = TrimmedUTF8StringFromDISData(characteristic.value);
+            ctx.disModelNumber = TrimmedUTF8StringFromDISData(characteristic.value);
         } else if ([charUUID isEqual:[CBUUID UUIDWithString:DISFirmwareRevisionUUID]]) {
-            self.disFirmwareRevision = TrimmedUTF8StringFromDISData(characteristic.value);
+            ctx.disFirmwareRevision = TrimmedUTF8StringFromDISData(characteristic.value);
         } else if ([charUUID isEqual:[CBUUID UUIDWithString:DISHardwareRevisionUUID]]) {
-            self.disHardwareRevision = TrimmedUTF8StringFromDISData(characteristic.value);
+            ctx.disHardwareRevision = TrimmedUTF8StringFromDISData(characteristic.value);
         } else if ([charUUID isEqual:[CBUUID UUIDWithString:DISPnPIDUUID]]) {
             KKGoogleDISPnPID pnp;
             if (KKGoogleParseDISPnPID(characteristic.value.bytes, characteristic.value.length, &pnp)) {
-                self.disVendorID = pnp.vendorId;
-                self.disProductID = pnp.productId;
-                self.disHIDVersion = pnp.productVersion;
-                self.hasDISPnPID = YES;
+                ctx.disVendorID = pnp.vendorId;
+                ctx.disProductID = pnp.productId;
+                ctx.disHIDVersion = pnp.productVersion;
+                ctx.hasDISPnPID = YES;
             }
         }
-        Emit(@"device_info", [self currentDeviceMetadataPayloadIncludingATVV:NO]);
+        if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+            self.disManufacturerName = ctx.disManufacturerName;
+            self.disModelNumber = ctx.disModelNumber;
+            self.disFirmwareRevision = ctx.disFirmwareRevision;
+            self.disHardwareRevision = ctx.disHardwareRevision;
+            self.disVendorID = ctx.disVendorID;
+            self.disProductID = ctx.disProductID;
+            self.disHIDVersion = ctx.disHIDVersion;
+            self.hasDISPnPID = ctx.hasDISPnPID;
+        }
+        Emit(@"device_info", [self metadataPayloadForContext:ctx includeATVV:NO]);
         return;
     }
     if (error || characteristic.value.length == 0) {
-        if (error) Emit(@"device_error", @{@"message": error.localizedDescription ?: @"Bluetooth notification failed"});
+        if (error) {
+            Emit(@"device_error", @{
+                @"message": error.localizedDescription ?: @"Bluetooth notification failed",
+                @"peripheralUuid": ctx.uuidKey
+            });
+        }
         return;
     }
     NSString *uuid = characteristic.UUID.UUIDString.uppercaseString;
-    if ([uuid isEqualToString:ATVVAudioUUID]) [self decodeAudio:characteristic.value];
-    else [self handleControl:characteristic.value];
+    if ([uuid isEqualToString:ATVVAudioUUID]) [self decodeAudio:characteristic.value forContext:ctx];
+    else [self handleControl:characteristic.value forContext:ctx];
+}
+
+- (void)handleControl:(NSData *)data forContext:(KKRemotePeripheralContext *)ctx {
+    if (data.length == 0 || !ctx) return;
+    const uint8_t *b = data.bytes;
+    if (b[0] == 0x0B) {
+        [self parseCapabilities:data forContext:ctx];
+        return;
+    }
+
+    BOOL voiceEnabled = [self voiceKeyEnabledForContext:ctx];
+    BOOL isCapturingThis = (self.keepCaptureOpen &&
+                            self.capturingPeripheralUUID.length > 0 &&
+                            [self.capturingPeripheralUUID isEqualToString:ctx.uuidKey]);
+
+    if (!voiceEnabled) {
+        if (b[0] == 0x04 && data.length >= 2 && b[1] == 0x03) {
+            if (!isCapturingThis) {
+                if (ctx.capsVersion == 0x0100 && data.length >= 4) {
+                    ctx.streamID = b[3];
+                }
+                [self closeMicrophoneForcefullyOnContext:ctx];
+            }
+            if (!ctx.remappedATVVVoiceDown) {
+                ctx.remappedATVVVoiceDown = YES;
+                Emit(@"button_down", @{@"buttonId": @"09", @"source": @"atvv", @"peripheralUuid": ctx.uuidKey});
+            }
+            return;
+        }
+        if (b[0] == 0x08) {
+            if (!ctx.remappedATVVVoiceDown) {
+                ctx.remappedATVVVoiceDown = YES;
+                Emit(@"button_down", @{@"buttonId": @"09", @"source": @"atvv", @"peripheralUuid": ctx.uuidKey});
+            }
+            return;
+        }
+        if (b[0] == 0x00 && ctx.remappedATVVVoiceDown) {
+            ctx.remappedATVVVoiceDown = NO;
+            Emit(@"button_up", @{@"buttonId": @"09", @"source": @"atvv", @"peripheralUuid": ctx.uuidKey});
+            if (!isCapturingThis) {
+                return;
+            }
+        }
+    }
+
+    if (self.keepCaptureOpen && self.capturingPeripheralUUID.length > 0 &&
+        ![self.capturingPeripheralUUID isEqualToString:ctx.uuidKey]) {
+        if (b[0] == 0x04 && data.length >= 2 && b[1] == 0x03) {
+            if (ctx.capsVersion == 0x0100 && data.length >= 4) {
+                ctx.streamID = b[3];
+            }
+            [self closeMicrophoneForcefullyOnContext:ctx];
+        }
+        return;
+    }
+
+    [self activateContext:ctx];
+    BOOL prevGate = self.voiceKeyCaptureEnabled;
+    self.voiceKeyCaptureEnabled = voiceEnabled;
+    [self handleControl:data];
+    self.voiceKeyCaptureEnabled = prevGate;
+    [self saveLegacyATVVStateToContext:ctx];
+}
+
+- (void)parseCapabilities:(NSData *)data forContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx || data.length < 3) return;
+    KKATVVCapabilities caps;
+    if (!KKATVVParseCapabilities(data.bytes, data.length, &caps)) {
+        const uint8_t *b = data.bytes;
+        uint16_t version = (uint16_t)b[1] << 8 | b[2];
+        if (version == KK_ATVV_VERSION_0_4 || version == KK_ATVV_VERSION_1_0) {
+            ctx.capsVersion = 0;
+            [self failContext:ctx message:@"Remote does not advertise supported ADPCM codecs"];
+        } else {
+            [self failContext:ctx message:@"Unsupported ATVV protocol version"];
+        }
+        return;
+    }
+    ctx.capsVersion = caps.version;
+    ctx.codec = caps.selectedCodec;
+    ctx.frameSize = caps.frameSize;
+    ctx.delayedHostOpenAwaitingAudio = NO;
+    ctx.delayedHostOpenPendingCheck = NO;
+    ctx.predictor = 0;
+    ctx.stepIndex = 0;
+    ctx.sequence = 0;
+    ctx.capabilityRequestOutstanding = NO;
+    ctx.capabilityHandshakeGeneration++;
+
+    NSDictionary *payload = [self metadataPayloadForContext:ctx includeATVV:YES];
+    if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        [self activateContext:ctx];
+    }
+    Emit(@"device_ready", payload);
+    if (self.capturingPeripheralUUID.length > 0 &&
+        [self.capturingPeripheralUUID isEqualToString:ctx.uuidKey] &&
+        (self.pendingMicrophoneOpen || self.keepCaptureOpen)) {
+        [self activateContext:ctx];
+        [self openMicrophone];
+        [self saveLegacyATVVStateToContext:ctx];
+    }
+}
+
+- (void)decodeAudio:(NSData *)data forContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx) return;
+    if (self.capturingPeripheralUUID.length > 0 &&
+        ![self.capturingPeripheralUUID isEqualToString:ctx.uuidKey]) {
+        return;
+    }
+    if (![self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        [self activateContext:ctx];
+    }
+    [self decodeAudio:data];
+    [self saveLegacyATVVStateToContext:ctx];
 }
 
 - (void)handleControl:(NSData *)data {
@@ -2011,7 +3118,7 @@ static CGEventRef KeyboardEventCallback(
             if (!self.voiceKeyCaptureEnabled || self.remappedATVVVoiceDown) {
                 if (self.remappedATVVVoiceDown) {
                     self.remappedATVVVoiceDown = NO;
-                    Emit(@"button_up", @{@"buttonId": @"09", @"source": @"atvv"});
+                    [self emitEvent:@"button_up" fields:@{@"buttonId": @"09", @"source": @"atvv"} withPeripheralUUID:self.activePeripheralUUID];
                 }
                 if (!self.keepCaptureOpen) {
                     break;
@@ -2030,7 +3137,7 @@ static CGEventRef KeyboardEventCallback(
                 // Keep isStreaming=YES so incoming frames are decoded without resetting MIC_OPEN.
                 if (self.voiceButtonPressed) {
                     self.voiceButtonPressed = NO;
-                    Emit(@"voice_release", @{@"reason": @(reason), @"shortTap": @YES});
+                    [self emitEvent:@"voice_release" fields:@{@"reason": @(reason), @"shortTap": @YES} withPeripheralUUID:self.activePeripheralUUID];
                 }
                 Emit(@"audio_stop_ignored_stale_button_timeout", @{@"reason": @(reason)});
                 [self armMicOpenWatchdog];
@@ -2059,12 +3166,12 @@ static CGEventRef KeyboardEventCallback(
             if (wasVoiceButtonPressed) {
                 self.voiceButtonPressed = NO;
                 if (isDelayedZeroAudioShortTap) {
-                    Emit(@"voice_release", @{@"reason": @(reason), @"shortTap": @YES});
+                    [self emitEvent:@"voice_release" fields:@{@"reason": @(reason), @"shortTap": @YES} withPeripheralUUID:self.activePeripheralUUID];
                 } else {
-                    Emit(@"voice_release", @{@"reason": @(reason)});
+                    [self emitEvent:@"voice_release" fields:@{@"reason": @(reason)} withPeripheralUUID:self.activePeripheralUUID];
                 }
             }
-            Emit(@"audio_stop", @{@"reason": @(reason)});
+            [self emitEvent:@"audio_stop" fields:@{@"reason": @(reason)} withPeripheralUUID:self.activePeripheralUUID];
             self.audioFrameCount = 0;
             self.emittedAudioFrameCount = 0;
             if (self.keepCaptureOpen) {
@@ -2114,7 +3221,7 @@ static CGEventRef KeyboardEventCallback(
                 }
                 if (!self.remappedATVVVoiceDown) {
                     self.remappedATVVVoiceDown = YES;
-                    Emit(@"button_down", @{@"buttonId": @"09", @"source": @"atvv"});
+                    [self emitEvent:@"button_down" fields:@{@"buttonId": @"09", @"source": @"atvv"} withPeripheralUUID:self.activePeripheralUUID];
                 }
                 break;
             }
@@ -2124,8 +3231,8 @@ static CGEventRef KeyboardEventCallback(
                     // streamID intact (0x00 if host-opened, or current HTT streamID)
                     // so stop_capture closes the active stream cleanly.
                     self.voiceButtonPressed = NO;
-                    Emit(@"voice_press", @{@"reason": @(reason)});
-                    Emit(@"voice_release", @{@"reason": @(reason)});
+                    [self emitEvent:@"voice_press" fields:@{@"reason": @(reason)} withPeripheralUUID:self.activePeripheralUUID];
+                    [self emitEvent:@"voice_release" fields:@{@"reason": @(reason)} withPeripheralUUID:self.activePeripheralUUID];
                     break;
                 }
                 // 1st voice press from idle on Variant B / JieLi ATVV 1.0 clones:
@@ -2156,13 +3263,13 @@ static CGEventRef KeyboardEventCallback(
                 self.hasPendingSyncBeforeStart = NO;
                 self.previous8kSample = nil;
                 [self armCaptureProbe:@"audio_start"];
-                Emit(@"voice_press", @{@"reason": @(reason)});
-                Emit(@"audio_start", @{
+                [self emitEvent:@"voice_press" fields:@{@"reason": @(reason)} withPeripheralUUID:self.activePeripheralUUID];
+                [self emitEvent:@"audio_start" fields:@{
                     @"reason": @(reason),
                     @"streamId": @(self.streamID),
                     @"sampleRate": @(self.codec == 0x02 ? 16000 : 8000),
                     @"delayedHostOpen": @(self.remoteUsesDelayedHostOpenATVV)
-                });
+                } withPeripheralUUID:self.activePeripheralUUID];
                 break;
             }
             if (self.capsVersion == 0x0100 && data.length >= 4) {
@@ -2195,28 +3302,28 @@ static CGEventRef KeyboardEventCallback(
             self.previous8kSample = nil;
             if (reason == 0x03 && !self.voiceButtonPressed) {
                 self.voiceButtonPressed = YES;
-                Emit(@"voice_press", @{@"reason": @(reason)});
+                [self emitEvent:@"voice_press" fields:@{@"reason": @(reason)} withPeripheralUUID:self.activePeripheralUUID];
             }
-            Emit(@"audio_start", @{
+            [self emitEvent:@"audio_start" fields:@{
                 @"reason": @(reason),
                 @"streamId": @(self.streamID),
                 @"sampleRate": @(self.codec == 0x02 ? 16000 : 8000),
                 @"delayedHostOpen": @(self.remoteUsesDelayedHostOpenATVV)
-            });
+            } withPeripheralUUID:self.activePeripheralUUID];
             break;
         }
         case 0x08: {
             if (!self.voiceKeyCaptureEnabled) {
                 if (!self.remappedATVVVoiceDown) {
                     self.remappedATVVVoiceDown = YES;
-                    Emit(@"button_down", @{@"buttonId": @"09", @"source": @"atvv"});
+                    [self emitEvent:@"button_down" fields:@{@"buttonId": @"09", @"source": @"atvv"} withPeripheralUUID:self.activePeripheralUUID];
                 }
                 break;
             }
             Emit(@"start_search", @{});
             if (!self.voiceButtonPressed) {
                 self.voiceButtonPressed = YES;
-                Emit(@"voice_press", @{@"reason": @(0x08)});
+                [self emitEvent:@"voice_press" fields:@{@"reason": @(0x08)} withPeripheralUUID:self.activePeripheralUUID];
             }
             // This may be the physical voice-key path. Preserve MIC_OPEN, but
             // never allow an unconfirmed search probe to keep capture alive.
@@ -2434,6 +3541,21 @@ static CGEventRef KeyboardEventCallback(
     }
 }
 
+- (void)closeMicrophoneForcefullyOnContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx) return;
+    if (!ctx.peripheral || !ctx.commandCharacteristic) {
+        ctx.isStreaming = NO;
+        return;
+    }
+    uint8_t bytesV04[] = {0x0D};
+    uint8_t bytesV10[] = {0x0D, ctx.streamID};
+    NSData *command = ctx.capsVersion == 0x0004
+        ? [NSData dataWithBytes:bytesV04 length:sizeof(bytesV04)]
+        : [NSData dataWithBytes:bytesV10 length:sizeof(bytesV10)];
+    [self writeCommand:command toContext:ctx];
+    ctx.isStreaming = NO;
+}
+
 - (void)closeMicrophoneForcefully {
     self.pendingMicrophoneOpen = NO;
     [self cancelMicrophoneOpenTimers];
@@ -2456,6 +3578,14 @@ static CGEventRef KeyboardEventCallback(
     self.isStreaming = NO;
     Emit(@"audio_closed", @{});
     Emit(@"mic_close_requested", @{});
+}
+
+- (void)writeCommand:(NSData *)data toContext:(KKRemotePeripheralContext *)ctx {
+    if (!ctx || !ctx.peripheral || !ctx.commandCharacteristic) return;
+    CBCharacteristicWriteType type = (ctx.commandCharacteristic.properties & CBCharacteristicPropertyWrite)
+        ? CBCharacteristicWriteWithResponse
+        : CBCharacteristicWriteWithoutResponse;
+    [ctx.peripheral writeValue:data forCharacteristic:ctx.commandCharacteristic type:type];
 }
 
 - (void)writeCommand:(NSData *)data {
@@ -2498,7 +3628,7 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)retryScan {
-    if (self.stopped || ![self isBluetoothPoweredOn] || self.peripheral) return;
+    if (self.stopped || ![self isBluetoothPoweredOn] || [self discoveryShouldStop]) return;
     self.scanRetryScheduled = NO;
     self.scanRetryCount = 0;
     self.scanningEmitted = NO;
@@ -4174,7 +5304,16 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
     self.scanningEmitted = NO;
     [self closeMicrophoneForcefully];
     [self.central stopScan];
+    for (KKRemotePeripheralContext *ctx in [self.remoteContextsByUUID.allValues copy]) {
+        if (ctx.peripheral) {
+            [self closeMicrophoneForcefullyOnContext:ctx];
+            [self.central cancelPeripheralConnection:ctx.peripheral];
+        }
+    }
     if (self.peripheral) [self.central cancelPeripheralConnection:self.peripheral];
+    [self.remoteContextsByUUID removeAllObjects];
+    self.capturingPeripheralUUID = nil;
+    self.activePeripheralUUID = nil;
     [self teardownKeyboardTap];
     [self stopHID];
     Emit(@"helper_stopped", @{});

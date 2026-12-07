@@ -111,15 +111,17 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
 }
 
 enum InputShortcutTriggerMode: String, CaseIterable, Equatable, Identifiable, Sendable {
-    case auto
     case toggle
     case hold
 
     var id: String { rawValue }
 
+    static func fromStored(_ raw: String?) -> InputShortcutTriggerMode {
+        raw == Self.hold.rawValue ? .hold : .toggle
+    }
+
     var title: String {
         switch self {
-        case .auto: return L10n.t("自动适配（推荐）", "Auto (Recommended)")
         case .toggle: return L10n.t("单击开始 / 再按结束", "Tap to Start / Stop")
         case .hold: return L10n.t("按住说话", "Hold to Talk")
         }
@@ -255,6 +257,151 @@ enum ButtonEventSource: String, Equatable, Sendable {
     case atvv
 }
 
+struct ConnectedRemoteInfo: Equatable, Identifiable, Sendable {
+    let uuid: UUID
+    var id: UUID { uuid }
+    var isSyntheticFallback: Bool = false
+    var bleConnected: Bool = false
+    var hidConnected: Bool = false
+    var voiceChannelReady: Bool = false
+    var batteryLevel: Int? = nil
+    var modelFamily: String? = nil
+    var variant: String? = nil
+    var manufacturer: String? = nil
+    var modelNumber: String? = nil
+    var firmwareRevision: String? = nil
+    var hardwareRevision: String? = nil
+    var hidVersion: Int? = nil
+    var vendorID: Int? = nil
+    var productID: Int? = nil
+    var productName: String? = nil
+    var requiresBtleLogRecovery: Bool = false
+    var nativeSingleKeyHIDConfirmed: Bool = false
+
+    var isConnected: Bool {
+        bleConnected || hidConnected || voiceChannelReady
+    }
+
+    var isJieLi011B: Bool {
+        variant?.lowercased() == "g9n9n_jieli_011b" || hidVersion == 0x011B
+    }
+
+    var mappingProfile: ButtonMappingProfile {
+        isJieLi011B ? .jieli011B : .standard
+    }
+
+    var isKnownShortReportBatch: Bool {
+        if requiresBtleLogRecovery { return true }
+        if let v = variant?.lowercased(),
+           v == "g9n9n_jieli_011b"
+            || v == "g9n9n_short_26_7"
+            || v == "g9n9n_short_26_0" {
+            return true
+        }
+        if hidVersion == 0x011B { return true }
+        return false
+    }
+
+    var btleReportLayout: BTLERemoteReportLayout {
+        if let v = variant?.lowercased() {
+            if v == "g9n9n_jieli_011b" {
+                return .consumerReport2
+            }
+            if v == "g9n9n_short_26_7"
+                || v == "g9n9n_short_26_0"
+                || v == "g9n9n_native_26_2"
+                || v == "g9n9n_0110" {
+                return .indexedReport1
+            }
+        }
+        if hidVersion == 0x011B {
+            return .consumerReport2
+        }
+        if hidVersion == 0x0110 {
+            return .indexedReport1
+        }
+        return .auto
+    }
+
+    var badgeText: String? {
+        let trimmedFW = firmwareRevision?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fw = (trimmedFW?.isEmpty == false) ? trimmedFW : nil
+
+        if let v = variant?.lowercased(), !v.isEmpty {
+            switch v {
+            case "g9n9n_jieli_011b":
+                return "G9N9N · 0x011B"
+            case "g9n9n_native_26_2":
+                return "G9N9N · FW \(fw ?? "26.2")"
+            case "g9n9n_short_26_7":
+                return "G9N9N · FW \(fw ?? "26.7")"
+            case "g9n9n_short_26_0":
+                return "G9N9N · FW \(fw ?? "26.0")"
+            case "g9n9n_0110":
+                if let fw { return "G9N9N · FW \(fw)" }
+                return "G9N9N · 0x0110"
+            case "g9n9n_generic":
+                if hidVersion == 0x011B { return "G9N9N · 0x011B" }
+                if let fw { return "G9N9N · FW \(fw)" }
+                if hidVersion == 0x0110 { return "G9N9N · 0x0110" }
+                return "G9N9N"
+            case "gy3le_streamer":
+                return "GY3LE · Streamer"
+            case "android_tv_generic":
+                break
+            default:
+                break
+            }
+        }
+
+        if let family = modelFamily?.lowercased(), !family.isEmpty {
+            switch family {
+            case "g9n9n":
+                if hidVersion == 0x011B { return "G9N9N · 0x011B" }
+                if let fw { return "G9N9N · FW \(fw)" }
+                if hidVersion == 0x0110 { return "G9N9N · 0x0110" }
+                return "G9N9N"
+            case "gy3le":
+                return "GY3LE · Streamer"
+            case "google_tv_generic":
+                return "Google TV"
+            case "android_tv_g10":
+                return "Remote G10"
+            case "android_tv_g20s":
+                return "G20S PRO"
+            case "android_tv_ur02":
+                return "UR02"
+            case "android_tv_atvv":
+                return "Android TV · ATVV"
+            default:
+                break
+            }
+        }
+
+        if hidVersion == 0x011B {
+            return "G9N9N · 0x011B"
+        }
+        return nil
+    }
+
+    var shortLabel: String {
+        if let badge = badgeText {
+            if badge.hasPrefix("G9N9N · ") {
+                return String(badge.dropFirst("G9N9N · ".count))
+            }
+            return badge
+        }
+        if let name = productName, !name.isEmpty {
+            return name
+        }
+        return String(uuid.uuidString.prefix(8))
+    }
+
+    var displayTitle: String {
+        badgeText ?? productName ?? L10n.t("遥控器", "Remote")
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var selectedTab: SidebarTab = .connection
@@ -290,13 +437,22 @@ final class AppModel: ObservableObject {
     @Published var remoteRequiresBtleLogRecovery: Bool = false
     @Published var connectedPeripheralUUID: UUID? = nil
     @Published var nativeSingleKeyHIDConfirmed: Bool = false
+    @Published private(set) var connectedRemotes: [ConnectedRemoteInfo] = []
 
     // Optional BTLEServer log button recovery (strictly opt-in, default OFF)
     @Published var btleLogRecoveryEnabled: Bool = false
     @Published var btleProfileStatus: BluetoothLoggingProfileStatus = .unknown
+    @Published var ownBtleProfileStatus: BluetoothLoggingProfileStatus = .unknown
     @Published var btleLogRecoveryState: BTLERecoveryState = .disabled
     @Published var btlePrivateDataRedacted: Bool = false
     @Published var isCheckingBtleProfile: Bool = false
+    @Published var isBtleProfileRemoving: Bool = false
+    @Published var btleProfileActionMessage: String? = nil
+    @Published var btleProfileActionError: String? = nil
+
+    var isKkMicBtleProfileInstalled: Bool {
+        ownBtleProfileStatus == .installed
+    }
 
     var remoteBatchBadgeText: String? {
         let trimmedFW = remoteFirmwareRevision?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -410,8 +566,7 @@ final class AppModel: ObservableObject {
     @Published var wakeSelectionIndex: Int = KeyboardSettings.followInputSelectionIndex
     @Published var isWakeFollowingInput: Bool = true
     @Published var inputSelectionIndex: Int = 0
-    @Published var shortcutTriggerMode: InputShortcutTriggerMode = .auto
-    @Published private(set) var weTypeDiagnostic: WeTypeDiagnostic? = nil
+    @Published var shortcutTriggerMode: InputShortcutTriggerMode = .toggle
     @Published var voiceModeIndex: Int = 0
     @Published var customWakeTitle: String = L10n.t("自定义…", "Custom…")
     @Published var customInputTitle: String = L10n.t("自定义…", "Custom…")
@@ -515,7 +670,13 @@ final class AppModel: ObservableObject {
     private struct ButtonDedupKey: Hashable {
         let buttonID: String
         let isDown: Bool
+        let peripheralUUID: UUID?
     }
+
+    private static let fallbackSingleRemoteUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private var remotesByUUID: [UUID: ConnectedRemoteInfo] = [:]
+    private var remoteOrder: [UUID] = []
+    private var activeRemoteUUID: UUID? = nil
 
     private struct RecentButtonEvent {
         let source: ButtonEventSource
@@ -561,7 +722,6 @@ final class AppModel: ObservableObject {
     private let customHoldUpSender: (() -> Void)?
     private let heldInputShortcut: HeldSystemShortcut
     private let autoRefreshDevices: Bool
-    private let weTypeDoctor: WeTypeConfigDoctor
     private let customTargetCapturingCheck: (() -> Bool)?
     private(set) var pendingColdStartVoiceWake = false
     private var coldStartVoiceButtonHeld = false
@@ -620,6 +780,10 @@ final class AppModel: ObservableObject {
         command: { [weak self] message in
             guard let self else { throw NSError(domain: "kkMic", code: 11) }
             var enriched = message
+            if enriched["type"] as? String == "ensure_capture",
+               let activeUUID = self.connectedPeripheralUUID {
+                enriched["peripheralUuid"] = activeUUID.uuidString
+            }
             if enriched["type"] as? String == "set_escape_cancel",
                enriched["enabled"] as? Bool == true,
                self.effectiveShortcutDeliveryMode == .hold {
@@ -665,12 +829,6 @@ final class AppModel: ObservableObject {
             return .toggle
         case .hold:
             return .hold
-        case .auto:
-            if weTypeDiagnostic?.isWeTypeRunning == true,
-               weTypeDiagnostic?.detectedMode == .holdToTalk {
-                return .hold
-            }
-            return .toggle
         }
     }
 
@@ -691,6 +849,10 @@ final class AppModel: ObservableObject {
         ButtonMappings.defaults(for: activeMappingProfile)
     }
     var isPhysicalVoiceKeyMappedToVoice: Bool {
+        Self.isPhysicalVoiceKeyMappedToVoice(in: mappings)
+    }
+
+    private static func isPhysicalVoiceKeyMappedToVoice(in mappings: ButtonMappings) -> Bool {
         let singleIsVoice = mappings.buttons["09"]?.target == "toggleVoiceRecording"
         let hasDouble = mappings.doubleTapButtons["09"].map { $0.target != "none" } ?? false
         let hasLong = mappings.longPressButtons["09"].map { $0.target != "none" } ?? false
@@ -782,7 +944,6 @@ final class AppModel: ObservableObject {
         holdDownSender: ((SystemShortcut) throws -> Void)? = nil,
         holdUpSender: (() -> Void)? = nil,
         heldShortcutPoster: HeldSystemShortcut.EventPoster? = nil,
-        weTypeDoctor: WeTypeConfigDoctor = WeTypeConfigDoctor(),
         targetCapturingCheck: (() -> Bool)? = nil,
         coldStartWakeTimeout: TimeInterval = 3.5,
         delayedPreWakeDelay: TimeInterval = 0.12,
@@ -804,7 +965,6 @@ final class AppModel: ObservableObject {
         } else {
             self.heldInputShortcut = HeldSystemShortcut()
         }
-        self.weTypeDoctor = weTypeDoctor
         self.customTargetCapturingCheck = targetCapturingCheck
         self.coldStartWakeTimeout = coldStartWakeTimeout
         self.delayedPreWakeDelay = delayedPreWakeDelay
@@ -830,8 +990,9 @@ final class AppModel: ObservableObject {
         self.wakeSelectionIndex = keyboardSettings.wakeSelection(choices: InputShortcut.choices)
         self.inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         self.chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
-        self.shortcutTriggerMode = UserDefaults.standard.string(forKey: Self.inputShortcutTriggerModeKey)
-            .flatMap(InputShortcutTriggerMode.init(rawValue:)) ?? .auto
+        self.shortcutTriggerMode = InputShortcutTriggerMode.fromStored(
+            UserDefaults.standard.string(forKey: Self.inputShortcutTriggerModeKey)
+        )
         _ = self.voice.setRemoteGesture(.hybrid)
         if keyboardSettings.wakeDefinition() == nil {
             self.keyboardState = .disabled
@@ -893,9 +1054,9 @@ final class AppModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if event.isDown {
-                    self.handleButtonDown(event.buttonID, source: .btleLog)
+                    self.handleButtonDown(event.buttonID, source: .btleLog, peripheralUUID: event.peripheralUUID)
                 } else {
-                    self.handleButtonUp(event.buttonID, source: .btleLog)
+                    self.handleButtonUp(event.buttonID, source: .btleLog, peripheralUUID: event.peripheralUUID)
                 }
             }
         }
@@ -957,14 +1118,13 @@ final class AppModel: ObservableObject {
         }
 
         updateCustomShortcutTitles()
-        if btleLogRecoveryEnabled {
+        if autoRefreshDevices || btleLogRecoveryEnabled {
             refreshBluetoothLoggingProfileStatus()
         }
         if autoRefreshDevices {
             refreshDevices()
             installAudioDevicesListener()
         }
-        refreshWeTypeDiagnostic()
     }
 
     deinit {
@@ -1115,7 +1275,6 @@ final class AppModel: ObservableObject {
         }
         refreshMacMics()
         reconcileDriverStatusAfterDeviceRefresh()
-        refreshWeTypeDiagnostic()
     }
 
     func reconcileDriverStatusAfterDeviceRefresh() {
@@ -1188,7 +1347,6 @@ final class AppModel: ObservableObject {
         guard availableDevices.indices.contains(index) else { return }
         selectedDeviceIndex = index
         selectedDeviceUID = availableDevices[index].uid
-        refreshWeTypeDiagnostic()
     }
 
     func refreshMacMics() {
@@ -1274,34 +1432,53 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func promptUninstallAudioDriverOnly() {
+        guard !isDriverInstalling && !isBtleProfileRemoving else { return }
+        guard !isRecording else {
+            statusText = L10n.t("收音中，无法卸载驱动", "Cannot uninstall driver while recording")
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("卸载虚拟麦克风驱动？", "Uninstall Virtual Microphone Driver?")
+        alert.informativeText = L10n.t(
+            "卸载后请在语音输入法中将麦克风改回「系统默认」，以免语音软件录不到声音。",
+            "After uninstalling, switch your voice dictation app's microphone back to System Default so it continues recording normally."
+        )
+        alert.addButton(withTitle: L10n.t("卸载驱动", "Uninstall Driver"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        if alert.buttons.indices.contains(0) {
+            alert.buttons[0].hasDestructiveAction = true
+        }
+        alert.window.appearance = Self.currentWindowAppearance
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            uninstallDriverOnly()
+        }
+    }
+
     func promptUninstallDialog() {
-        guard !isDriverInstalling else { return }
+        guard !isDriverInstalling && !isBtleProfileRemoving else { return }
         guard !isRecording else {
             statusText = L10n.t("收音中，无法卸载", "Cannot uninstall while recording")
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = L10n.t("卸载 kkMic 驱动或应用", "Uninstall kkMic Driver or App")
+        alert.messageText = L10n.t("彻底卸载 kkMic？", "Uninstall kkMic Completely?")
         alert.informativeText = L10n.t(
-            "卸载后请在语音输入软件（豆包 / Vokie 等）中将麦克风改回「系统默认」，以免语音软件录不到声音。",
-            "After uninstalling, switch your voice dictation app's microphone back to System Default so it continues recording normally."
+            "将一并移除虚拟麦克风驱动、蓝牙日志描述文件、开机启动项与本地配置，并将应用移至废纸篓。\n\n卸载后请在语音输入法中将麦克风改回「系统默认」，以免录不到声音。",
+            "This removes the virtual microphone driver, Bluetooth logging profile, login item, and local preferences, then moves kkMic to the Trash.\n\nRemember to switch your voice dictation app's microphone back to System Default."
         )
-        alert.addButton(withTitle: L10n.t("仅卸载驱动", "Uninstall Driver Only"))
-        alert.addButton(withTitle: L10n.t("彻底卸载 kkMic", "Uninstall kkMic Completely"))
+        alert.addButton(withTitle: L10n.t("彻底卸载 kkMic", "Uninstall kkMic"))
         alert.addButton(withTitle: L10n.t("取消", "Cancel"))
-        if alert.buttons.indices.contains(1) {
-            alert.buttons[1].hasDestructiveAction = true
+        if alert.buttons.indices.contains(0) {
+            alert.buttons[0].hasDestructiveAction = true
         }
         alert.window.appearance = Self.currentWindowAppearance
 
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            uninstallDriverOnly()
-        case .alertSecondButtonReturn:
+        if alert.runModal() == .alertFirstButtonReturn {
             uninstallAppCompletely()
-        default:
-            break
         }
     }
 
@@ -1345,10 +1522,13 @@ final class AppModel: ObservableObject {
     }
 
     func uninstallAppCompletely() {
-        guard !isDriverInstalling else { return }
+        guard !isDriverInstalling && !isBtleProfileRemoving else { return }
         guard !isRecording else {
             statusText = L10n.t("收音中，无法卸载", "Cannot uninstall while recording")
             return
+        }
+        if btleLogRecoveryEnabled {
+            setBtleLogRecoveryEnabled(false)
         }
         if isSessionActive {
             disconnect()
@@ -1364,7 +1544,9 @@ final class AppModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await DriverInstaller.uninstall()
+                let inspection = await self.bluetoothProfileService.inspect()
+                let shouldRemoveBtleProfile = (inspection.ownProfileStatus != .notInstalled)
+                try await DriverInstaller.uninstall(removeBluetoothProfile: shouldRemoveBtleProfile)
                 try? await SMAppService.mainApp.unregister()
                 try? self.snapTokenStore.delete()
                 if let bundleID = Bundle.main.bundleIdentifier {
@@ -1466,7 +1648,6 @@ final class AppModel: ObservableObject {
         isRemoteInStandby = false
         isSessionActive = true
         connectionPhase = .connecting
-        refreshWeTypeDiagnostic()
     }
 
     private func sendHelperCommand(_ message: [String: Any]) throws {
@@ -1504,24 +1685,6 @@ final class AppModel: ObservableObject {
     func setShortcutTriggerMode(_ mode: InputShortcutTriggerMode) {
         shortcutTriggerMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: Self.inputShortcutTriggerModeKey)
-        refreshWeTypeDiagnostic()
-    }
-
-    func refreshWeTypeDiagnostic() {
-        let trimmedUID = selectedDeviceUID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expectedUID = (trimmedUID?.isEmpty == false) ? trimmedUID! : DriverInstaller.deviceUID
-        let next = weTypeDoctor.diagnose(
-            expectedMicUID: expectedUID,
-            inputDefinition: keyboardSettings.inputDefinition()
-        )
-        if weTypeDiagnostic != next {
-            weTypeDiagnostic = next
-        }
-    }
-
-    private func refreshAutoShortcutModeBeforeVoiceStart() {
-        guard shortcutTriggerMode == .auto else { return }
-        refreshWeTypeDiagnostic()
     }
 
     private func prewarmRecordingSoundsIfNeeded() {
@@ -1659,7 +1822,6 @@ final class AppModel: ObservableObject {
         inputSelectionIndex = keyboardSettings.inputSelection(choices: choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
         syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
-        refreshWeTypeDiagnostic()
     }
 
     func promptCustomInputShortcut() {
@@ -1670,7 +1832,6 @@ final class AppModel: ObservableObject {
         inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
         syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
-        refreshWeTypeDiagnostic()
     }
 
     private func syncWakeShortcutState(reloadHelper: Bool) {
@@ -2003,23 +2164,111 @@ final class AppModel: ObservableObject {
 
     func refreshBluetoothLoggingProfileStatusAsync() async {
         isCheckingBtleProfile = true
-        let status = await bluetoothProfileService.checkStatus()
+        let inspection = await bluetoothProfileService.inspect()
         guard !Task.isCancelled else {
             isCheckingBtleProfile = false
             return
         }
-        btleProfileStatus = status
+        btleProfileStatus = inspection.loggingStatus
+        ownBtleProfileStatus = inspection.ownProfileStatus
+        if inspection.ownProfileStatus == .installed,
+           btleProfileActionMessage == "已移除蓝牙日志描述文件"
+            || btleProfileActionMessage == "Bluetooth logging profile removed" {
+            btleProfileActionMessage = nil
+        }
         isCheckingBtleProfile = false
         reconcileBtleLogRecovery()
     }
 
     func installBluetoothLoggingProfile() {
+        btleProfileActionError = nil
         let opened = bluetoothProfileService.openBundledProfile()
         if !opened {
             statusText = L10n.t(
                 "未找到蓝牙日志描述文件",
                 "Bluetooth logging profile not found"
             )
+        }
+    }
+
+    func promptRemoveBluetoothLoggingProfile() {
+        guard !isBtleProfileRemoving && !isDriverInstalling else { return }
+        guard !isRecording else {
+            statusText = L10n.t("收音中，无法移除描述文件", "Cannot remove profile while recording")
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("移除蓝牙日志描述文件？", "Remove Bluetooth Logging Profile?")
+        alert.informativeText = L10n.t(
+            "移除后将自动关闭「蓝牙日志全键兼容」。若使用的是 0x011B 等短报文遥控器，方向键等普通按键将无法通过日志恢复。",
+            "Bluetooth Log Button Recovery will be turned off. Standard buttons on 0x011B and other short-report remotes will no longer be recovered via logs."
+        )
+        alert.addButton(withTitle: L10n.t("移除描述文件", "Remove Profile"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        if alert.buttons.indices.contains(0) {
+            alert.buttons[0].hasDestructiveAction = true
+        }
+        alert.window.appearance = Self.currentWindowAppearance
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            removeBluetoothLoggingProfile()
+        }
+    }
+
+    func removeBluetoothLoggingProfile() {
+        Task { @MainActor [weak self] in
+            await self?.removeBluetoothLoggingProfileAsync()
+        }
+    }
+
+    func removeBluetoothLoggingProfileAsync() async {
+        guard !isBtleProfileRemoving && !isDriverInstalling else { return }
+        guard !isRecording else {
+            statusText = L10n.t("收音中，无法移除描述文件", "Cannot remove profile while recording")
+            return
+        }
+        if btleLogRecoveryEnabled {
+            setBtleLogRecoveryEnabled(false)
+        }
+        isBtleProfileRemoving = true
+        btleProfileActionError = nil
+        btleProfileActionMessage = L10n.t("正在移除描述文件…", "Removing profile…")
+        statusText = L10n.t("正在移除蓝牙日志描述文件…", "Removing Bluetooth logging profile…")
+
+        do {
+            let inspection = try await bluetoothProfileService.removeOwnProfile()
+            btleProfileStatus = inspection.loggingStatus
+            ownBtleProfileStatus = inspection.ownProfileStatus
+            isBtleProfileRemoving = false
+            reconcileBtleLogRecovery()
+
+            if inspection.ownProfileStatus != .installed {
+                btleProfileActionError = nil
+                let done = L10n.t("已移除蓝牙日志描述文件", "Bluetooth logging profile removed")
+                btleProfileActionMessage = done
+                statusText = done
+            } else {
+                openBluetoothDeviceManagementSettings()
+                btleProfileActionMessage = nil
+                let msg = L10n.t(
+                    "系统限制自动移除，请在已打开的「设备管理」中手动移除",
+                    "Auto-removal restricted — please remove it in Device Management"
+                )
+                btleProfileActionError = msg
+                statusText = msg
+            }
+        } catch let error as DriverInstallerError where error == .userCancelled {
+            isBtleProfileRemoving = false
+            btleProfileActionMessage = nil
+            btleProfileActionError = nil
+        } catch {
+            isBtleProfileRemoving = false
+            btleProfileActionMessage = nil
+            openBluetoothDeviceManagementSettings()
+            let msg = error.localizedDescription
+            btleProfileActionError = msg
+            statusText = msg
         }
     }
 
@@ -2051,11 +2300,29 @@ final class AppModel: ObservableObject {
     }
 
     func reconcileBtleLogRecovery() {
-        btleLogRecovery.updateTarget(
-            peripheralUUID: connectedPeripheralUUID,
-            layout: resolvedBtleReportLayout,
-            nativeSingleKeyConfirmed: nativeSingleKeyHIDConfirmed
-        )
+        var targets: [BTLERecoveryTarget] = []
+        for uuid in remoteOrder {
+            guard let info = remotesByUUID[uuid],
+                  !info.isSyntheticFallback,
+                  info.isConnected else { continue }
+            targets.append(
+                BTLERecoveryTarget(
+                    peripheralUUID: info.uuid,
+                    layout: info.btleReportLayout,
+                    nativeSingleKeyConfirmed: info.nativeSingleKeyHIDConfirmed
+                )
+            )
+        }
+        if targets.isEmpty, let singleUUID = connectedPeripheralUUID {
+            targets.append(
+                BTLERecoveryTarget(
+                    peripheralUUID: singleUUID,
+                    layout: resolvedBtleReportLayout,
+                    nativeSingleKeyConfirmed: nativeSingleKeyHIDConfirmed
+                )
+            )
+        }
+        btleLogRecovery.updateTargets(targets)
 
         guard btleLogRecoveryEnabled else {
             btleLogRecovery.stop(reasonState: .disabled)
@@ -2075,15 +2342,16 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if nativeSingleKeyHIDConfirmed {
-            btleLogRecovery.stop(reasonState: .disabled)
-            btleLogRecoveryState = .disabled
+        guard !targets.isEmpty else {
+            btleLogRecovery.stop(reasonState: .waitingForRemote)
+            btleLogRecoveryState = .waitingForRemote
             return
         }
 
-        guard connectedPeripheralUUID != nil else {
-            btleLogRecovery.stop(reasonState: .waitingForRemote)
-            btleLogRecoveryState = .waitingForRemote
+        let anyNeedsRecovery = targets.contains { !$0.nativeSingleKeyConfirmed }
+        if !anyNeedsRecovery {
+            btleLogRecovery.stop(reasonState: .disabled)
+            btleLogRecoveryState = .disabled
             return
         }
 
@@ -2095,7 +2363,7 @@ final class AppModel: ObservableObject {
         btleProfileCheckTask = nil
         isCheckingBtleProfile = false
         bleConnected = false
-        clearRemoteMetadata(keepPeripheralUUID: false)
+        clearAllRemotes()
         recentButtonEvents.removeAll()
         btleLogRecovery.stop(reasonState: .disabled)
         // Drain pending async work on BTLEServerLogRecovery's serial queue so teardown is deterministic
@@ -2104,7 +2372,7 @@ final class AppModel: ObservableObject {
         btleLogRecoveryState = .disabled
     }
 
-    private var isKnownShortReportBatch: Bool {
+    var isKnownShortReportBatch: Bool {
         if remoteRequiresBtleLogRecovery {
             return true
         }
@@ -2120,55 +2388,214 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    private func applyRemoteMetadata(from message: [String: Any]) {
-        if let rawUUID = (message["peripheralUuid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           let parsedUUID = UUID(uuidString: rawUUID) {
-            if connectedPeripheralUUID != parsedUUID {
-                nativeSingleKeyHIDConfirmed = false
-                connectedPeripheralUUID = parsedUUID
-            }
+    var shouldShowBtleLogRecoveryCard: Bool {
+        guard isSessionActive,
+              (hidConnected || voiceChannelReady || connectedPeripheralUUID != nil || !connectedRemotes.isEmpty) else {
+            return false
         }
+        if isKnownShortReportBatch {
+            return true
+        }
+        return connectedRemotes.contains(where: { $0.isKnownShortReportBatch })
+    }
+
+    private func parseUUID(from raw: Any?) -> UUID? {
+        guard let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !str.isEmpty else {
+            return nil
+        }
+        return UUID(uuidString: str)
+    }
+
+    private func resolveRemoteUUID(from message: [String: Any]) -> UUID {
+        if let realUUID = parseUUID(from: message["peripheralUuid"]) {
+            if let fallback = remotesByUUID.removeValue(forKey: Self.fallbackSingleRemoteUUID) {
+                remoteOrder.removeAll { $0 == Self.fallbackSingleRemoteUUID }
+                if remotesByUUID[realUUID] == nil {
+                    var migrated = fallback
+                    migrated = ConnectedRemoteInfo(
+                        uuid: realUUID,
+                        isSyntheticFallback: false,
+                        bleConnected: fallback.bleConnected,
+                        hidConnected: fallback.hidConnected,
+                        voiceChannelReady: fallback.voiceChannelReady,
+                        batteryLevel: fallback.batteryLevel,
+                        modelFamily: fallback.modelFamily,
+                        variant: fallback.variant,
+                        manufacturer: fallback.manufacturer,
+                        modelNumber: fallback.modelNumber,
+                        firmwareRevision: fallback.firmwareRevision,
+                        hardwareRevision: fallback.hardwareRevision,
+                        hidVersion: fallback.hidVersion,
+                        vendorID: fallback.vendorID,
+                        productID: fallback.productID,
+                        productName: fallback.productName,
+                        requiresBtleLogRecovery: fallback.requiresBtleLogRecovery,
+                        nativeSingleKeyHIDConfirmed: fallback.nativeSingleKeyHIDConfirmed
+                    )
+                    remotesByUUID[realUUID] = migrated
+                    if !remoteOrder.contains(realUUID) {
+                        remoteOrder.append(realUUID)
+                    }
+                    if activeRemoteUUID == Self.fallbackSingleRemoteUUID {
+                        activeRemoteUUID = realUUID
+                    }
+                }
+            }
+            return realUUID
+        }
+        if let active = activeRemoteUUID, remotesByUUID[active] != nil {
+            return active
+        }
+        return Self.fallbackSingleRemoteUUID
+    }
+
+    @discardableResult
+    private func mutateRemote(uuid: UUID, _ body: (inout ConnectedRemoteInfo) -> Void) -> ConnectedRemoteInfo {
+        var info = remotesByUUID[uuid] ?? ConnectedRemoteInfo(
+            uuid: uuid,
+            isSyntheticFallback: uuid == Self.fallbackSingleRemoteUUID
+        )
+        if !remoteOrder.contains(uuid) {
+            remoteOrder.append(uuid)
+        }
+        body(&info)
+        remotesByUUID[uuid] = info
+        return info
+    }
+
+    private func applyMetadataFields(from message: [String: Any], to info: inout ConnectedRemoteInfo) {
         if let name = Self.nonEmptyString(message["name"]) ?? Self.nonEmptyString(message["product"]) {
-            remoteProductName = name
+            info.productName = name
         }
         if let family = Self.nonEmptyString(message["modelFamily"]) {
-            remoteModelFamily = family
+            info.modelFamily = family
         }
         if let variant = Self.nonEmptyString(message["variant"]) {
-            remoteVariant = variant
+            info.variant = variant
         }
         if let manufacturer = Self.nonEmptyString(message["manufacturer"]) {
-            remoteManufacturer = manufacturer
+            info.manufacturer = manufacturer
         }
         if let modelNumber = Self.nonEmptyString(message["modelNumber"]) {
-            remoteModelNumber = modelNumber
+            info.modelNumber = modelNumber
         }
         if let firmware = Self.nonEmptyString(message["firmwareRevision"]) {
-            remoteFirmwareRevision = firmware
+            info.firmwareRevision = firmware
         }
         if let hardware = Self.nonEmptyString(message["hardwareRevision"]) {
-            remoteHardwareRevision = hardware
+            info.hardwareRevision = hardware
         }
         if let vendorID = Self.integerValue(message["vendorId"]) {
-            remoteVendorID = vendorID
+            info.vendorID = vendorID
         }
         if let productID = Self.integerValue(message["productId"]) {
-            remoteProductID = productID
+            info.productID = productID
         }
         if let hidVersion = Self.integerValue(message["hidVersion"]) ?? Self.integerValue(message["versionNumber"]) {
-            remoteHIDVersion = hidVersion
+            info.hidVersion = hidVersion
         }
         if let requires = message["requiresBtleLogRecovery"] as? Bool {
-            remoteRequiresBtleLogRecovery = requires
+            info.requiresBtleLogRecovery = requires
         } else if let number = message["requiresBtleLogRecovery"] as? NSNumber {
-            remoteRequiresBtleLogRecovery = number.boolValue
-        } else if let variant = remoteVariant?.lowercased(),
+            info.requiresBtleLogRecovery = number.boolValue
+        } else if let variant = info.variant?.lowercased(),
                   variant == "g9n9n_jieli_011b"
                     || variant == "g9n9n_short_26_7"
                     || variant == "g9n9n_short_26_0" {
-            remoteRequiresBtleLogRecovery = true
+            info.requiresBtleLogRecovery = true
+        }
+    }
+
+    private func pickBestActiveRemoteUUID() -> UUID? {
+        let ordered = remoteOrder.compactMap { remotesByUUID[$0] }.filter { $0.isConnected }
+        if let both = ordered.first(where: { $0.voiceChannelReady && $0.hidConnected }) {
+            return both.uuid
+        }
+        if let voice = ordered.first(where: { $0.voiceChannelReady }) {
+            return voice.uuid
+        }
+        if let hid = ordered.first(where: { $0.hidConnected }) {
+            return hid.uuid
+        }
+        return ordered.first?.uuid
+    }
+
+    func selectActiveRemote(_ uuid: UUID) {
+        guard !isRecording, remotesByUUID[uuid] != nil else { return }
+        guard activeRemoteUUID != uuid else { return }
+        activeRemoteUUID = uuid
+        syncPublishedStateFromActiveRemote()
+        syncVoicePhase()
+    }
+
+    private func syncPublishedStateFromActiveRemote() {
+        let liveRemotes = remoteOrder.compactMap { remotesByUUID[$0] }.filter { $0.isConnected }
+        if connectedRemotes != liveRemotes {
+            connectedRemotes = liveRemotes
+        }
+        if activeRemoteUUID == nil || remotesByUUID[activeRemoteUUID!]?.isConnected != true {
+            activeRemoteUUID = pickBestActiveRemoteUUID()
+        }
+        if let activeUUID = activeRemoteUUID, let info = remotesByUUID[activeUUID] {
+            connectedPeripheralUUID = info.isSyntheticFallback ? nil : info.uuid
+            bleConnected = info.bleConnected
+            hidConnected = info.hidConnected
+            voiceChannelReady = info.voiceChannelReady
+            remoteBatteryLevel = info.batteryLevel
+            remoteModelFamily = info.modelFamily
+            remoteVariant = info.variant
+            remoteManufacturer = info.manufacturer
+            remoteModelNumber = info.modelNumber
+            remoteFirmwareRevision = info.firmwareRevision
+            remoteHardwareRevision = info.hardwareRevision
+            remoteHIDVersion = info.hidVersion
+            remoteVendorID = info.vendorID
+            remoteProductID = info.productID
+            remoteProductName = info.productName
+            remoteRequiresBtleLogRecovery = info.requiresBtleLogRecovery
+            nativeSingleKeyHIDConfirmed = info.nativeSingleKeyHIDConfirmed
+            voice.setReady(info.voiceChannelReady)
+        } else {
+            connectedPeripheralUUID = nil
+            bleConnected = false
+            hidConnected = false
+            voiceChannelReady = false
+            remoteBatteryLevel = nil
+            remoteModelFamily = nil
+            remoteVariant = nil
+            remoteManufacturer = nil
+            remoteModelNumber = nil
+            remoteFirmwareRevision = nil
+            remoteHardwareRevision = nil
+            remoteHIDVersion = nil
+            remoteVendorID = nil
+            remoteProductID = nil
+            remoteProductName = nil
+            remoteRequiresBtleLogRecovery = false
+            nativeSingleKeyHIDConfirmed = false
+            voice.setReady(false)
         }
         syncActiveMappingProfileIfNeeded()
+    }
+
+    private func clearAllRemotes() {
+        remotesByUUID.removeAll()
+        remoteOrder.removeAll()
+        activeRemoteUUID = nil
+        connectedRemotes = []
+        clearRemoteMetadata(keepPeripheralUUID: false)
+    }
+
+    private func applyRemoteMetadata(from message: [String: Any]) {
+        let uuid = resolveRemoteUUID(from: message)
+        mutateRemote(uuid: uuid) { info in
+            applyMetadataFields(from: message, to: &info)
+        }
+        if activeRemoteUUID == nil {
+            activeRemoteUUID = uuid
+        }
+        syncPublishedStateFromActiveRemote()
     }
 
     private func clearRemoteMetadata(keepPeripheralUUID: Bool) {
@@ -2202,9 +2629,17 @@ final class AppModel: ObservableObject {
 
     private func syncVoiceKeyHelperGate() {
         guard isSessionActive || customCommandSender != nil else { return }
+        let standardMappings = loadedMappingProfile == .standard
+            ? mappings
+            : mappingStore.load(profile: .standard)
+        let jieliMappings = loadedMappingProfile == .jieli011B
+            ? mappings
+            : mappingStore.load(profile: .jieli011B)
         try? sendHelperCommand([
             "type": "set_voice_key_enabled",
-            "enabled": isPhysicalVoiceKeyMappedToVoice
+            "enabled": isPhysicalVoiceKeyMappedToVoice,
+            "standardEnabled": Self.isPhysicalVoiceKeyMappedToVoice(in: standardMappings),
+            "jieli011bEnabled": Self.isPhysicalVoiceKeyMappedToVoice(in: jieliMappings)
         ])
     }
 
@@ -2235,19 +2670,40 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func handleButtonDown(_ buttonID: String, source: ButtonEventSource) {
+    func handleButtonDown(_ buttonID: String, source: ButtonEventSource, peripheralUUID: UUID? = nil) {
         let upper = buttonID.uppercased()
         guard !upper.isEmpty else { return }
 
-        if source == .hid && upper != "09" && !isKnownShortReportBatch {
-            if !nativeSingleKeyHIDConfirmed {
-                nativeSingleKeyHIDConfirmed = true
-                reconcileBtleLogRecovery()
+        if let uuid = peripheralUUID,
+           remotesByUUID[uuid] != nil,
+           activeRemoteUUID != uuid,
+           !isVoiceActive() {
+            activeRemoteUUID = uuid
+            syncPublishedStateFromActiveRemote()
+        }
+
+        let targetUUID = peripheralUUID ?? activeRemoteUUID
+        if source == .hid && upper != "09" {
+            if let uuid = targetUUID, var info = remotesByUUID[uuid] {
+                if !info.isKnownShortReportBatch && !info.nativeSingleKeyHIDConfirmed {
+                    info.nativeSingleKeyHIDConfirmed = true
+                    remotesByUUID[uuid] = info
+                    if activeRemoteUUID == uuid {
+                        nativeSingleKeyHIDConfirmed = true
+                    }
+                    reconcileBtleLogRecovery()
+                }
+            } else if !isKnownShortReportBatch {
+                if !nativeSingleKeyHIDConfirmed {
+                    nativeSingleKeyHIDConfirmed = true
+                    reconcileBtleLogRecovery()
+                }
             }
         }
 
         let now = clock()
-        let key = ButtonDedupKey(buttonID: upper, isDown: true)
+        let dedupUUID = peripheralUUID ?? connectedPeripheralUUID
+        let key = ButtonDedupKey(buttonID: upper, isDown: true, peripheralUUID: dedupUUID)
         if let previous = recentButtonEvents[key],
            previous.source != source,
            (now - previous.timestamp) < Self.crossSourceDedupWindowSeconds {
@@ -2255,7 +2711,8 @@ final class AppModel: ObservableObject {
         }
         recentButtonEvents[key] = RecentButtonEvent(source: source, timestamp: now)
 
-        if source == .btleLog && !voiceChannelReady && isSessionActive {
+        let targetVoiceReady = targetUUID.flatMap { remotesByUUID[$0]?.voiceChannelReady } ?? voiceChannelReady
+        if source == .btleLog && !targetVoiceReady && isSessionActive {
             try? sendHelperCommand(["type": "scan_remote", "duration": 20])
         }
 
@@ -2270,12 +2727,13 @@ final class AppModel: ObservableObject {
         buttonDispatcher.down(upper)
     }
 
-    func handleButtonUp(_ buttonID: String, source: ButtonEventSource) {
+    func handleButtonUp(_ buttonID: String, source: ButtonEventSource, peripheralUUID: UUID? = nil) {
         let upper = buttonID.uppercased()
         guard !upper.isEmpty else { return }
 
         let now = clock()
-        let key = ButtonDedupKey(buttonID: upper, isDown: false)
+        let dedupUUID = peripheralUUID ?? connectedPeripheralUUID
+        let key = ButtonDedupKey(buttonID: upper, isDown: false, peripheralUUID: dedupUUID)
         if let previous = recentButtonEvents[key],
            previous.source != source,
            (now - previous.timestamp) < Self.crossSourceDedupWindowSeconds {
@@ -2567,7 +3025,6 @@ final class AppModel: ObservableObject {
         let startingNewSession = !isVoiceActive()
         if startingNewSession {
             cancelDelayedPreWake()
-            refreshAutoShortcutModeBeforeVoiceStart()
         }
         voice.press(.remote)
         voice.releaseShortTap(.remote)
@@ -2675,17 +3132,37 @@ final class AppModel: ObservableObject {
         }
         switch messageType {
         case "ble_connected":
-            bleConnected = true
-            applyRemoteMetadata(from: message)
+            let uuid = resolveRemoteUUID(from: message)
+            mutateRemote(uuid: uuid) { info in
+                info.bleConnected = true
+                applyMetadataFields(from: message, to: &info)
+            }
+            if activeRemoteUUID == nil {
+                activeRemoteUUID = uuid
+            }
+            syncPublishedStateFromActiveRemote()
             reconcileBtleLogRecovery()
         case "device_info":
-            applyRemoteMetadata(from: message)
+            let uuid = resolveRemoteUUID(from: message)
+            mutateRemote(uuid: uuid) { info in
+                applyMetadataFields(from: message, to: &info)
+            }
+            if activeRemoteUUID == nil {
+                activeRemoteUUID = uuid
+            }
+            syncPublishedStateFromActiveRemote()
             reconcileBtleLogRecovery()
         case "device_ready":
-            bleConnected = true
-            applyRemoteMetadata(from: message)
-            voice.setReady(true)
-            voiceChannelReady = true
+            let uuid = resolveRemoteUUID(from: message)
+            mutateRemote(uuid: uuid) { info in
+                info.bleConnected = true
+                info.voiceChannelReady = true
+                applyMetadataFields(from: message, to: &info)
+            }
+            if activeRemoteUUID == nil || remotesByUUID[activeRemoteUUID!]?.voiceChannelReady != true {
+                activeRemoteUUID = uuid
+            }
+            syncPublishedStateFromActiveRemote()
             syncVoiceKeyHelperGate()
             isRemoteInStandby = false
             requiredPermission = nil
@@ -2702,7 +3179,6 @@ final class AppModel: ObservableObject {
                 pendingColdStartVoiceWake = false
                 if !isVoiceActive() && snapTask == nil {
                     cancelDelayedPreWake()
-                    refreshAutoShortcutModeBeforeVoiceStart()
                     coldStartAutoTriggeredAt = ProcessInfo.processInfo.systemUptime
                     voice.press(.remote)
                     if !stillHeld {
@@ -2730,8 +3206,15 @@ final class AppModel: ObservableObject {
                 syncVoicePhase()
             }
         case "hid_connected":
-            applyRemoteMetadata(from: message)
-            hidConnected = true
+            let uuid = resolveRemoteUUID(from: message)
+            mutateRemote(uuid: uuid) { info in
+                info.hidConnected = true
+                applyMetadataFields(from: message, to: &info)
+            }
+            if activeRemoteUUID == nil {
+                activeRemoteUUID = uuid
+            }
+            syncPublishedStateFromActiveRemote()
             isRemoteInStandby = false
             if requiredPermission == "input-monitoring" {
                 requiredPermission = nil
@@ -2784,66 +3267,145 @@ final class AppModel: ObservableObject {
             }
         case "battery_level":
             if let level = message["level"] as? Int {
-                remoteBatteryLevel = min(100, max(0, level))
+                let clamped = min(100, max(0, level))
+                let targetUUID = parseUUID(from: message["peripheralUuid"]) ?? activeRemoteUUID
+                if let uuid = targetUUID, var info = remotesByUUID[uuid] {
+                    info.batteryLevel = clamped
+                    remotesByUUID[uuid] = info
+                    connectedRemotes = remoteOrder.compactMap { remotesByUUID[$0] }.filter { $0.isConnected }
+                    if activeRemoteUUID == uuid {
+                        remoteBatteryLevel = clamped
+                    }
+                } else {
+                    remoteBatteryLevel = clamped
+                }
             }
         case "ble_disconnected":
-            cancelDelayedPreWake()
-            bleConnected = false
-            connectedPeripheralUUID = nil
-            voice.setReady(false)
-            voiceChannelReady = false
-            remoteBatteryLevel = nil
-            if !hidConnected {
-                clearRemoteMetadata(keepPeripheralUUID: false)
+            let targetUUID = parseUUID(from: message["peripheralUuid"]) ?? activeRemoteUUID
+            let wasActive = (targetUUID == nil || targetUUID == activeRemoteUUID)
+            if let uuid = targetUUID, var info = remotesByUUID[uuid] {
+                info.bleConnected = false
+                info.voiceChannelReady = false
+                info.batteryLevel = nil
+                if !info.hidConnected {
+                    remotesByUUID.removeValue(forKey: uuid)
+                    remoteOrder.removeAll { $0 == uuid }
+                } else {
+                    remotesByUUID[uuid] = info
+                }
             }
+            if wasActive {
+                if let replacement = pickBestActiveRemoteUUID(),
+                   remotesByUUID[replacement]?.voiceChannelReady == true {
+                    if isVoiceActive() {
+                        cancelDelayedPreWake()
+                        voice.setReady(false)
+                    }
+                    activeRemoteUUID = replacement
+                } else {
+                    cancelDelayedPreWake()
+                }
+            }
+            syncPublishedStateFromActiveRemote()
             reconcileBtleLogRecovery()
-            if pendingColdStartVoiceWake {
-                statusText = L10n.t("正在唤醒遥控器收音…", "Waking remote microphone…")
-            } else {
-                statusText = hidConnected
-                    ? L10n.t("语音通道已断开，正在重连…", "Voice channel disconnected, reconnecting…")
-                    : L10n.t("蓝牙已断开", "Bluetooth disconnected")
+            if !voiceChannelReady {
+                if pendingColdStartVoiceWake {
+                    statusText = L10n.t("正在唤醒遥控器收音…", "Waking remote microphone…")
+                } else {
+                    statusText = hidConnected
+                        ? L10n.t("语音通道已断开，正在重连…", "Voice channel disconnected, reconnecting…")
+                        : L10n.t("蓝牙已断开", "Bluetooth disconnected")
+                }
             }
             syncVoicePhase()
         case "bluetooth_off":
             cancelDelayedPreWake()
-            bleConnected = false
-            connectedPeripheralUUID = nil
             cancelColdStartVoiceWake(disableEscapeCancel: true)
-            voice.setReady(false)
-            voiceChannelReady = false
-            remoteBatteryLevel = nil
-            if !hidConnected {
-                clearRemoteMetadata(keepPeripheralUUID: false)
+            for uuid in Array(remotesByUUID.keys) {
+                guard var info = remotesByUUID[uuid] else { continue }
+                info.bleConnected = false
+                info.voiceChannelReady = false
+                info.batteryLevel = nil
+                if !info.hidConnected {
+                    remotesByUUID.removeValue(forKey: uuid)
+                    remoteOrder.removeAll { $0 == uuid }
+                } else {
+                    remotesByUUID[uuid] = info
+                }
             }
+            syncPublishedStateFromActiveRemote()
             reconcileBtleLogRecovery()
             statusText = hidConnected
                 ? L10n.t("语音通道已断开，正在重连…", "Voice channel disconnected, reconnecting…")
                 : L10n.t("蓝牙已断开", "Bluetooth disconnected")
             syncVoicePhase()
         case "hid_disconnected":
-            cancelDelayedPreWake()
-            buttonDispatcher.deviceDisconnected()
-            cancelColdStartVoiceWake(disableEscapeCancel: true)
-            hidConnected = false
-            voice.setReady(false)
-            voiceChannelReady = false
-            remoteBatteryLevel = nil
-            lastPressedButtonID = nil
-            clearRemoteMetadata(keepPeripheralUUID: bleConnected)
-            recentButtonEvents.removeAll()
-            reconcileBtleLogRecovery()
-            statusText = L10n.t("遥控器已断开", "Remote disconnected")
+            let explicitUUID = parseUUID(from: message["peripheralUuid"])
+            let targetUUID = explicitUUID ?? activeRemoteUUID
+            if let uuid = targetUUID, var info = remotesByUUID[uuid] {
+                info.hidConnected = false
+                info.voiceChannelReady = false
+                info.batteryLevel = nil
+                info.modelFamily = nil
+                info.variant = nil
+                info.manufacturer = nil
+                info.modelNumber = nil
+                info.firmwareRevision = nil
+                info.hardwareRevision = nil
+                info.hidVersion = nil
+                info.vendorID = nil
+                info.productID = nil
+                info.productName = nil
+                info.requiresBtleLogRecovery = false
+                info.nativeSingleKeyHIDConfirmed = false
+                if info.bleConnected && !info.isSyntheticFallback {
+                    remotesByUUID[uuid] = info
+                } else {
+                    remotesByUUID.removeValue(forKey: uuid)
+                    remoteOrder.removeAll { $0 == uuid }
+                }
+            } else if explicitUUID == nil {
+                clearAllRemotes()
+            }
+            if let uuid = targetUUID, activeRemoteUUID == uuid {
+                if let healthy = remoteOrder
+                    .compactMap({ remotesByUUID[$0] })
+                    .first(where: { $0.uuid != uuid && ($0.hidConnected || $0.voiceChannelReady) }) {
+                    activeRemoteUUID = healthy.uuid
+                } else if remotesByUUID[uuid] == nil {
+                    activeRemoteUUID = pickBestActiveRemoteUUID()
+                }
+            }
+            let anyRemainingHIDOrVoice = remotesByUUID.values.contains { $0.hidConnected || $0.voiceChannelReady }
+            if !anyRemainingHIDOrVoice {
+                cancelDelayedPreWake()
+                buttonDispatcher.deviceDisconnected()
+                cancelColdStartVoiceWake(disableEscapeCancel: true)
+                lastPressedButtonID = nil
+                recentButtonEvents.removeAll()
+                if remotesByUUID.isEmpty {
+                    clearAllRemotes()
+                } else {
+                    syncPublishedStateFromActiveRemote()
+                }
+                reconcileBtleLogRecovery()
+                statusText = L10n.t("遥控器已断开", "Remote disconnected")
+            } else {
+                syncPublishedStateFromActiveRemote()
+                reconcileBtleLogRecovery()
+            }
             syncVoicePhase()
         case "button_down":
             if let id = message["buttonId"] as? String {
                 let source = Self.parseButtonEventSource(message["source"])
-                handleButtonDown(id, source: source)
+                let eventUUID = parseUUID(from: message["peripheralUuid"])
+                handleButtonDown(id, source: source, peripheralUUID: eventUUID)
             }
         case "button_up":
             if let id = message["buttonId"] as? String {
                 let source = Self.parseButtonEventSource(message["source"])
-                handleButtonUp(id, source: source)
+                let eventUUID = parseUUID(from: message["peripheralUuid"])
+                handleButtonUp(id, source: source, peripheralUUID: eventUUID)
             }
         case "app_switcher_state":
             buttonDispatcher.switcherActive = message["active"] as? Bool == true
@@ -2858,8 +3420,16 @@ final class AppModel: ObservableObject {
                 statusText = L10n.t("按键动作失败。", "Button action failed.")
             }
         case "voice_press":
+            let eventUUID = parseUUID(from: message["peripheralUuid"])
+            if let uuid = eventUUID,
+               remotesByUUID[uuid] != nil,
+               activeRemoteUUID != uuid,
+               !isVoiceActive() {
+                activeRemoteUUID = uuid
+                syncPublishedStateFromActiveRemote()
+            }
             if !isPhysicalVoiceKeyMappedToVoice {
-                handleButtonDown("09", source: .atvv)
+                handleButtonDown("09", source: .atvv, peripheralUUID: eventUUID)
                 return
             }
             guard snapTask == nil else {
@@ -2880,7 +3450,6 @@ final class AppModel: ObservableObject {
             cancelColdStartVoiceWake()
             if case .idle = voice.phase {
                 cancelDelayedPreWake()
-                refreshAutoShortcutModeBeforeVoiceStart()
                 if (message["reason"] as? NSNumber)?.intValue == 3 {
                     awaitingDelayedVoiceButtonOutcome = true
                 }
@@ -2890,8 +3459,9 @@ final class AppModel: ObservableObject {
             voice.press(.remote)
             syncVoicePhase()
         case "voice_release":
+            let eventUUID = parseUUID(from: message["peripheralUuid"])
             if !isPhysicalVoiceKeyMappedToVoice && !coldStartVoiceButtonHeld {
-                handleButtonUp("09", source: .atvv)
+                handleButtonUp("09", source: .atvv, peripheralUUID: eventUUID)
                 return
             }
             coldStartVoiceButtonHeld = false
@@ -2911,9 +3481,6 @@ final class AppModel: ObservableObject {
                 return
             }
             cancelColdStartVoiceWake(disableEscapeCancel: true)
-            if case .idle = voice.phase {
-                refreshAutoShortcutModeBeforeVoiceStart()
-            }
             voice.press(.keyboard)
             syncVoicePhase()
         case "keyboard_trigger_up":
@@ -3012,6 +3579,19 @@ final class AppModel: ObservableObject {
             statusText = permissionTitle(for: perm)
             connectionPhase = .permissionRequired(perm)
         case "device_error", "device_not_found":
+            if let uuid = parseUUID(from: message["peripheralUuid"]),
+               var info = remotesByUUID[uuid] {
+                info.voiceChannelReady = false
+                remotesByUUID[uuid] = info
+                if let healthy = remotesByUUID.values.first(where: { $0.uuid != uuid && $0.voiceChannelReady }) {
+                    if activeRemoteUUID == uuid {
+                        activeRemoteUUID = healthy.uuid
+                    }
+                    syncPublishedStateFromActiveRemote()
+                    syncVoicePhase()
+                    return
+                }
+            }
             voice.setReady(false)
             voiceChannelReady = false
             let errMsg: String
@@ -3316,7 +3896,6 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPermissionStateOnAppActive() {
-        refreshWeTypeDiagnostic()
         if btleLogRecoveryEnabled {
             refreshBluetoothLoggingProfileStatus()
         }

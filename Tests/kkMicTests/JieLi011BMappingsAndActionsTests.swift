@@ -41,47 +41,7 @@ final class JieLi011BMappingsAndActionsTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func encodeVarint(_ value: Int) -> [UInt8] {
-        var n = UInt64(value)
-        var bytes: [UInt8] = []
-        repeat {
-            var byte = UInt8(n & 0x7F)
-            n >>= 7
-            if n != 0 {
-                byte |= 0x80
-            }
-            bytes.append(byte)
-        } while n != 0
-        return bytes
-    }
-
-    private func encodeBoolEntry(key: String, value: Bool) -> [UInt8] {
-        let keyBytes = Array(key.utf8)
-        return encodeVarint(keyBytes.count) + keyBytes + [0x01, value ? 0x01 : 0x00]
-    }
-
-    private func encodeStringEntry(key: String, value: String) -> [UInt8] {
-        let keyBytes = Array(key.utf8)
-        let strBytes = Array(value.utf8)
-        let inner = encodeVarint(strBytes.count) + strBytes
-        return encodeVarint(keyBytes.count) + keyBytes + encodeVarint(inner.count) + inner
-    }
-
-    private func makeMMKVData(activeEntries: [[UInt8]]) -> Data {
-        let activePayload = activeEntries.flatMap { $0 }
-        let actualSize = UInt32(activePayload.count)
-        let header: [UInt8] = [
-            UInt8(actualSize & 0xFF),
-            UInt8((actualSize >> 8) & 0xFF),
-            UInt8((actualSize >> 16) & 0xFF),
-            UInt8((actualSize >> 24) & 0xFF)
-        ]
-        return Data(header + activePayload)
-    }
-
     private func makeHarness(
-        mmkvData: Data? = nil,
-        isWeTypeRunning: Bool = false,
         initialTime: TimeInterval = 500.0
     ) -> (
         model: AppModel,
@@ -95,18 +55,12 @@ final class JieLi011BMappingsAndActionsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         let updater = AppUpdater(
             userDefaults: defaults,
-            currentVersionProvider: { "1.1.3" },
+            currentVersionProvider: { "1.2.0" },
             enablePeriodicTimer: false
         )
         var recordedCommands: [[String: Any]] = []
         var toggles = 0
         var now = initialTime
-
-        let doctor = WeTypeConfigDoctor(
-            settingsDataProvider: { mmkvData },
-            isWeTypeRunning: { isWeTypeRunning },
-            audioDeviceNameResolver: { _ in nil }
-        )
 
         let model = AppModel(
             autoRefreshDevices: false,
@@ -115,7 +69,6 @@ final class JieLi011BMappingsAndActionsTests: XCTestCase {
             commandSender: { recordedCommands.append($0) },
             shortcutSender: { toggles += 1 },
             heldShortcutPoster: { _, _, _ in },
-            weTypeDoctor: doctor,
             targetCapturingCheck: { false },
             delayedPreWakeDelay: 0,
             btleDefaults: defaults,
@@ -418,34 +371,5 @@ final class JieLi011BMappingsAndActionsTests: XCTestCase {
         XCTAssertFalse(ActionCatalog.isValid(ButtonAction(target: "openURL:https://example.com/has space")))
         XCTAssertFalse(ActionCatalog.isValid(ButtonAction(target: "openURL:not-a-scheme")))
         XCTAssertFalse(ActionCatalog.isValid(ButtonAction(target: "openURL:9http://bad")))
-    }
-
-    // MARK: - 5. Live-Style WeTypeConfigDoctor Omitted voiceShortcutGlobalEnabled
-
-    func testLiveStyleWeTypeDoctorOmittedGlobalShortcutProducesZeroWarnings() throws {
-        // Real WeType installs omit voiceShortcutGlobalEnabled when global shortcut remains at its default-ON state.
-        let liveStyleMMKV = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voicePTTHotKey", value: true),
-            encodeBoolEntry(key: "voiceToggleHotKey", value: false),
-            encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[55]"),
-            encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: DriverInstaller.deviceUID)
-        ])
-
-        let doctor = WeTypeConfigDoctor(
-            settingsDataProvider: { liveStyleMMKV },
-            isWeTypeRunning: { true },
-            audioDeviceNameResolver: { uid in
-                uid == DriverInstaller.deviceUID ? "kkMic" : nil
-            }
-        )
-
-        let leftCommand = try XCTUnwrap(ShortcutDefinition(keyName: "LeftCommand"))
-        let diagnosis = doctor.diagnose(
-            expectedMicUID: DriverInstaller.deviceUID,
-            inputDefinition: leftCommand
-        )
-
-        XCTAssertEqual(diagnosis.detectedMode, .holdToTalk)
-        XCTAssertTrue(diagnosis.warnings.isEmpty, "Omitted voiceShortcutGlobalEnabled must default to ON with 0 warnings, got: \(diagnosis.warnings)")
     }
 }

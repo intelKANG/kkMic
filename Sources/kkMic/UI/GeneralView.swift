@@ -75,6 +75,9 @@ struct GeneralView: View {
                 driverCard
             }
         }
+        .onAppear {
+            model.refreshBluetoothLoggingProfileStatus()
+        }
     }
 
     private var regularCard: some View {
@@ -327,13 +330,24 @@ struct GeneralView: View {
     private var driverCard: some View {
         Card(padding: 12) {
             VStack(alignment: .leading, spacing: 7) {
-                SectionHeader(L10n.t("驱动与卸载", "Driver & Uninstall"), systemImage: "wrench.and.screwdriver")
+                SectionHeader(L10n.t("驱动与卸载", "Drivers & Uninstall"), systemImage: "wrench.and.screwdriver") {
+                    Button(role: .destructive) {
+                        model.promptUninstallDialog()
+                    } label: {
+                        Text(L10n.t("彻底卸载 kkMic…", "Uninstall kkMic…"))
+                            .foregroundStyle(.red)
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(model.isControlsLocked || model.isDriverInstalling || model.isBtleProfileRemoving)
+                }
 
                 CardDivider()
 
                 LabeledRow(
                     L10n.t("虚拟麦克风驱动", "Virtual Microphone Driver"),
                     subtitle: driverRowSubtitle,
+                    subtitleColor: model.driverInstallError != nil ? .red : .secondary,
                     systemImage: "waveform.badge.mic"
                 ) {
                     if model.isDriverInstalling {
@@ -351,17 +365,72 @@ struct GeneralView: View {
                             }
                             .controlSize(.small)
                             .fixedSize()
-                            .disabled(model.isControlsLocked)
+                            .disabled(model.isControlsLocked || model.isBtleProfileRemoving)
+
+                            if model.isVirtualMicAvailable || DriverInstaller.isBundleInstalled {
+                                Button(role: .destructive) {
+                                    model.promptUninstallAudioDriverOnly()
+                                } label: {
+                                    Text(L10n.t("卸载驱动", "Remove Driver"))
+                                        .foregroundStyle(.red)
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
+                                .disabled(model.isControlsLocked || model.isBtleProfileRemoving)
+                            }
+                        }
+                    }
+                }
+
+                CardDivider()
+
+                LabeledRow(
+                    L10n.t("蓝牙日志描述文件", "Bluetooth Logging Profile"),
+                    subtitle: btleProfileRowSubtitle,
+                    subtitleColor: model.btleProfileActionError != nil ? .red : .secondary,
+                    systemImage: "dot.radiowaves.left.and.right"
+                ) {
+                    if model.isBtleProfileRemoving {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(L10n.t("移除中…", "Removing…"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if model.isKkMicBtleProfileInstalled {
+                        HStack(spacing: DS.s8) {
+                            Button(L10n.t("设备管理", "Device Mgmt")) {
+                                model.openBluetoothDeviceManagementSettings()
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
 
                             Button(role: .destructive) {
-                                model.promptUninstallDialog()
+                                model.promptRemoveBluetoothLoggingProfile()
                             } label: {
-                                Text(L10n.t("卸载…", "Uninstall…"))
+                                Text(L10n.t("移除描述文件", "Remove Profile"))
                                     .foregroundStyle(.red)
                             }
                             .controlSize(.small)
                             .fixedSize()
-                            .disabled(model.isControlsLocked)
+                            .disabled(model.isControlsLocked || model.isDriverInstalling)
+                        }
+                    } else {
+                        HStack(spacing: DS.s8) {
+                            Button(L10n.t("安装描述文件", "Install Profile")) {
+                                model.installBluetoothLoggingProfile()
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(model.isControlsLocked || model.isDriverInstalling)
+
+                            Button(L10n.t("重新检测", "Recheck")) {
+                                model.refreshBluetoothLoggingProfileStatus()
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(model.isCheckingBtleProfile)
                         }
                     }
                 }
@@ -379,5 +448,21 @@ struct GeneralView: View {
         return model.isVirtualMicAvailable
             ? L10n.t("kkMic 驱动已安装", "kkMic driver is installed")
             : L10n.t("尚未安装 kkMic 驱动", "kkMic driver is not installed")
+    }
+
+    private var btleProfileRowSubtitle: String {
+        if let err = model.btleProfileActionError {
+            return err
+        }
+        if let msg = model.btleProfileActionMessage {
+            return msg
+        }
+        if model.isKkMicBtleProfileInstalled {
+            return L10n.t("已安装 · 用于短报文遥控器按键兼容", "Installed · Short-report remote button compatibility")
+        }
+        if model.isCheckingBtleProfile && model.ownBtleProfileStatus == .unknown {
+            return L10n.t("正在检测状态…", "Checking status…")
+        }
+        return L10n.t("未安装 · 仅 0x011B 等短报文遥控器需要", "Not installed · Only needed for short-report remotes")
     }
 }

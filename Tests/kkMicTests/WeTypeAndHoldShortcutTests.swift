@@ -45,46 +45,7 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - MMKV Fixture Helpers
-
-    private func encodeVarint(_ value: Int) -> [UInt8] {
-        var n = UInt64(value)
-        var bytes: [UInt8] = []
-        repeat {
-            var byte = UInt8(n & 0x7F)
-            n >>= 7
-            if n != 0 {
-                byte |= 0x80
-            }
-            bytes.append(byte)
-        } while n != 0
-        return bytes
-    }
-
-    private func encodeBoolEntry(key: String, value: Bool) -> [UInt8] {
-        let keyBytes = Array(key.utf8)
-        return encodeVarint(keyBytes.count) + keyBytes + [0x01, value ? 0x01 : 0x00]
-    }
-
-    private func encodeStringEntry(key: String, value: String) -> [UInt8] {
-        let keyBytes = Array(key.utf8)
-        let strBytes = Array(value.utf8)
-        let inner = encodeVarint(strBytes.count) + strBytes
-        return encodeVarint(keyBytes.count) + keyBytes + encodeVarint(inner.count) + inner
-    }
-
-    private func makeMMKVData(activeEntries: [[UInt8]], staleTailEntries: [[UInt8]] = []) -> Data {
-        let activePayload = activeEntries.flatMap { $0 }
-        let staleTail = staleTailEntries.flatMap { $0 }
-        let actualSize = UInt32(activePayload.count)
-        let header: [UInt8] = [
-            UInt8(actualSize & 0xFF),
-            UInt8((actualSize >> 8) & 0xFF),
-            UInt8((actualSize >> 16) & 0xFF),
-            UInt8((actualSize >> 24) & 0xFF)
-        ]
-        return Data(header + activePayload + staleTail)
-    }
+    // MARK: - Test Harness
 
     private func sampleAudioFrameMessage() -> [String: Any] {
         let pcm = Data(repeating: 0x11, count: 640)
@@ -96,9 +57,6 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
     }
 
     private func makeAppModelHarness(
-        mmkvData: Data?,
-        mmkvDataProvider: (() -> Data?)? = nil,
-        isWeTypeRunning: Bool,
         initialTime: TimeInterval = 100.0
     ) -> (
         model: AppModel,
@@ -112,19 +70,13 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         let updater = AppUpdater(
             userDefaults: defaults,
-            currentVersionProvider: { "1.1.3" },
+            currentVersionProvider: { "1.2.0" },
             enablePeriodicTimer: false
         )
         var recordedCommands: [[String: Any]] = []
         var recordedKeyEvents: [PostedKeyEvent] = []
         var toggles = 0
         var now = initialTime
-
-        let doctor = WeTypeConfigDoctor(
-            settingsDataProvider: { mmkvDataProvider?() ?? mmkvData },
-            isWeTypeRunning: { isWeTypeRunning },
-            audioDeviceNameResolver: { _ in nil }
-        )
 
         let model = AppModel(
             autoRefreshDevices: false,
@@ -135,7 +87,6 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
             heldShortcutPoster: { keyCode, isDown, flags in
                 recordedKeyEvents.append(PostedKeyEvent(keyCode: keyCode, isDown: isDown, flags: flags))
             },
-            weTypeDoctor: doctor,
             targetCapturingCheck: { false },
             delayedPreWakeDelay: 0,
             btleDefaults: defaults,
@@ -188,187 +139,55 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         XCTAssertEqual(rightCommand.name, "Right Command")
     }
 
-    // MARK: - 2. WeTypeConfigDoctor MMKV Parsing & Diagnostics
+    // MARK: - 2. Shortcut Delivery Mode Resolution & Persistence
 
-    func testWeTypeDoctorParsesAppendLogAndIgnoresStalePagesPastActualSize() throws {
-        // Active log: initially Toggle enabled & PTT disabled & global enabled & kkMic,
-        // then appended updates switch to PTT enabled, Toggle disabled, global disabled,
-        // BuddyMic2ch_UID, and PTT key [55] (Left Command).
-        // Stale unzeroed page past 4 + actualSize attempts to override everything back — MUST BE IGNORED.
-        let data = makeMMKVData(
-            activeEntries: [
-                encodeBoolEntry(key: "voiceToggleHotKey", value: true),
-                encodeBoolEntry(key: "voicePTTHotKey", value: false),
-                encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true),
-                encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[63]"),
-                encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "kkMic2ch_UID"),
-                // Append-log overrides inside actualSize:
-                encodeBoolEntry(key: "voiceToggleHotKey", value: false),
-                encodeBoolEntry(key: "voicePTTHotKey", value: true),
-                encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: false),
-                encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[55]"),
-                encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "BuddyMic2ch_UID")
-            ],
-            staleTailEntries: [
-                encodeBoolEntry(key: "voiceToggleHotKey", value: true),
-                encodeBoolEntry(key: "voicePTTHotKey", value: false),
-                encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true),
-                encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[63]"),
-                encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "kkMic2ch_UID")
-            ]
-        )
-
-        let snapshot = WeTypeConfigDoctor.parseMMKVSettings(data)
-        XCTAssertEqual(snapshot.voiceToggleEnabled, false)
-        XCTAssertEqual(snapshot.voicePTTEnabled, true)
-        XCTAssertEqual(snapshot.globalShortcutEnabled, false)
-        XCTAssertEqual(snapshot.pttKeyCodes, [55])
-        XCTAssertEqual(snapshot.preferredMicUID, "BuddyMic2ch_UID")
-
-        L10n.overrideLanguageForTesting = .en
-        let doctor = WeTypeConfigDoctor(
-            settingsDataProvider: { data },
-            isWeTypeRunning: { true },
-            audioDeviceNameResolver: { _ in nil }
-        )
-
-        // kkMic configured to Fn (63) while WeType PTT is Left Command (55) -> all 3 warnings fire.
-        let fnDef = try XCTUnwrap(ShortcutDefinition(keyName: "Fn"))
-        let diagWithMismatch = doctor.diagnose(expectedMicUID: DriverInstaller.deviceUID, inputDefinition: fnDef)
-        XCTAssertTrue(diagWithMismatch.isWeTypeRunning)
-        XCTAssertEqual(diagWithMismatch.detectedMode, .holdToTalk)
-        XCTAssertEqual(diagWithMismatch.preferredMicUID, "BuddyMic2ch_UID")
-        XCTAssertEqual(diagWithMismatch.preferredMicDisplayName, "Remote Buddy Mic")
-        XCTAssertEqual(diagWithMismatch.warnings, [
-            .wrongMicrophone(selectedUID: "BuddyMic2ch_UID", displayName: "Remote Buddy Mic"),
-            .globalShortcutDisabled,
-            .shortcutKeyMismatch(expectedKeyName: "Fn")
-        ])
-        for warning in diagWithMismatch.warnings {
-            XCTAssertFalse(warning.message.isEmpty)
-        }
-
-        // kkMic configured to LeftCommand (55) -> key mismatch clears, mic & global warnings remain.
-        let leftCmdDef = try XCTUnwrap(ShortcutDefinition(keyName: "LeftCommand"))
-        let diagMatchedKey = doctor.diagnose(expectedMicUID: DriverInstaller.deviceUID, inputDefinition: leftCmdDef)
-        XCTAssertEqual(diagMatchedKey.warnings, [
-            .wrongMicrophone(selectedUID: "BuddyMic2ch_UID", displayName: "Remote Buddy Mic"),
-            .globalShortcutDisabled
-        ])
-
-        // Multi-key chord skips standalone key mismatch check.
-        let chordDef = try XCTUnwrap(ShortcutDefinition(keyName: "K", modifiers: ["command", "shift"]))
-        let diagChord = doctor.diagnose(expectedMicUID: DriverInstaller.deviceUID, inputDefinition: chordDef)
-        XCTAssertFalse(diagChord.warnings.contains {
-            if case .shortcutKeyMismatch = $0 { return true }
-            return false
-        })
-
-        // Verify ZH localized messages as well.
-        L10n.overrideLanguageForTesting = .zhHans
-        let diagZH = doctor.diagnose(expectedMicUID: DriverInstaller.deviceUID, inputDefinition: fnDef)
-        XCTAssertTrue(diagZH.warnings[0].message.contains("Remote Buddy Mic"))
-        XCTAssertTrue(diagZH.warnings[1].message.contains("快捷键全局生效"))
-        XCTAssertTrue(diagZH.warnings[2].message.contains("Fn"))
-    }
-
-    func testWeTypeDoctorCleanConfigAndCorruptedHeaderSafety() throws {
-        let cleanData = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voicePTTHotKey", value: true),
-            encodeBoolEntry(key: "voiceToggleHotKey", value: false),
-            encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true),
-            encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[55]"),
-            encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "kkMic2ch_UID")
-        ])
-        let doctor = WeTypeConfigDoctor(
-            settingsDataProvider: { cleanData },
-            isWeTypeRunning: { true },
-            audioDeviceNameResolver: { _ in nil }
-        )
-        let leftCmdDef = try XCTUnwrap(ShortcutDefinition(keyName: "LeftCommand"))
-        let diag = doctor.diagnose(expectedMicUID: DriverInstaller.deviceUID, inputDefinition: leftCmdDef)
-        XCTAssertEqual(diag.detectedMode, .holdToTalk)
-        XCTAssertTrue(diag.warnings.isEmpty)
-
-        // Truncated & overflowing header sizes must never crash.
-        XCTAssertEqual(WeTypeConfigDoctor.parseMMKVSettings(Data()), WeTypeSettingsSnapshot())
-        XCTAssertEqual(WeTypeConfigDoctor.parseMMKVSettings(Data([0xFF, 0xFF, 0xFF, 0xFF, 0x01])), WeTypeSettingsSnapshot())
-
-        // Corrupted Int.max varint (0xFF*8, 0x7F) after a string key must not overflow or crash.
-        let intMaxVarint: [UInt8] = Array(repeating: 0xFF, count: 8) + [0x7F]
-        let keyBytes = Array("voice.input.preferredDeviceUID.v2".utf8)
-        let corruptedOuterEntry = encodeVarint(keyBytes.count) + keyBytes + intMaxVarint
-        let corruptedInnerEntry = encodeVarint(keyBytes.count) + keyBytes + encodeVarint(intMaxVarint.count) + intMaxVarint
-        let corruptedData = makeMMKVData(activeEntries: [
-            encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "kkMic2ch_UID"),
-            corruptedOuterEntry,
-            corruptedInnerEntry
-        ])
-        let corruptedSnapshot = WeTypeConfigDoctor.parseMMKVSettings(corruptedData)
-        XCTAssertEqual(corruptedSnapshot.preferredMicUID, "kkMic2ch_UID")
-    }
-
-    // MARK: - 3. Auto Delivery Mode Resolution & Persistence
-
-    func testAutoModeResolvesHoldForWeTypePTTAndToggleOtherwise() {
+    func testShortcutTriggerModeDefaultsToTogglePersistsHoldAndMigratesLegacyAuto() {
         XCTAssertTrue(AppModel.uninstallKnownPreferenceKeys.contains(AppModel.inputShortcutTriggerModeKey))
         XCTAssertTrue(LegacyPreferencesMigrator.keysToMigrate.contains(AppModel.inputShortcutTriggerModeKey))
 
-        let pttData = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voicePTTHotKey", value: true),
-            encodeBoolEntry(key: "voiceToggleHotKey", value: false),
-            encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true)
-        ])
-        let toggleData = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voicePTTHotKey", value: false),
-            encodeBoolEntry(key: "voiceToggleHotKey", value: true),
-            encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true)
-        ])
+        XCTAssertEqual(InputShortcutTriggerMode.fromStored(nil), .toggle)
+        XCTAssertEqual(InputShortcutTriggerMode.fromStored("auto"), .toggle)
+        XCTAssertEqual(InputShortcutTriggerMode.fromStored("toggle"), .toggle)
+        XCTAssertEqual(InputShortcutTriggerMode.fromStored("hold"), .hold)
 
+        // 1. Default (unset) -> .toggle
         UserDefaults.standard.removeObject(forKey: AppModel.inputShortcutTriggerModeKey)
+        let defaultHarness = makeAppModelHarness()
+        defer { defaultHarness.cleanup() }
+        XCTAssertEqual(defaultHarness.model.shortcutTriggerMode, .toggle)
+        XCTAssertEqual(defaultHarness.model.effectiveShortcutDeliveryMode, .toggle)
 
-        // 1. WeType running + PTT -> .auto resolves .hold
-        let pttHarness = makeAppModelHarness(mmkvData: pttData, isWeTypeRunning: true)
-        defer { pttHarness.cleanup() }
-        XCTAssertEqual(pttHarness.model.shortcutTriggerMode, .auto)
-        XCTAssertEqual(pttHarness.model.effectiveShortcutDeliveryMode, .hold)
+        // Explicit .hold persists and switches effective delivery mode.
+        defaultHarness.model.setShortcutTriggerMode(.hold)
+        XCTAssertEqual(defaultHarness.model.effectiveShortcutDeliveryMode, .hold)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: AppModel.inputShortcutTriggerModeKey), "hold")
 
-        // Explicit overrides work and persist.
-        pttHarness.model.setShortcutTriggerMode(.toggle)
-        XCTAssertEqual(pttHarness.model.effectiveShortcutDeliveryMode, .toggle)
+        defaultHarness.model.setShortcutTriggerMode(.toggle)
+        XCTAssertEqual(defaultHarness.model.effectiveShortcutDeliveryMode, .toggle)
         XCTAssertEqual(UserDefaults.standard.string(forKey: AppModel.inputShortcutTriggerModeKey), "toggle")
 
-        pttHarness.model.setShortcutTriggerMode(.hold)
-        XCTAssertEqual(pttHarness.model.effectiveShortcutDeliveryMode, .hold)
+        // 2. Legacy stored "auto" migrates cleanly to .toggle
+        UserDefaults.standard.set("auto", forKey: AppModel.inputShortcutTriggerModeKey)
+        let legacyAutoHarness = makeAppModelHarness()
+        defer { legacyAutoHarness.cleanup() }
+        XCTAssertEqual(legacyAutoHarness.model.shortcutTriggerMode, .toggle)
+        XCTAssertEqual(legacyAutoHarness.model.effectiveShortcutDeliveryMode, .toggle)
 
-        pttHarness.model.setShortcutTriggerMode(.auto)
-        XCTAssertEqual(pttHarness.model.effectiveShortcutDeliveryMode, .hold)
-
-        // 2. WeType running + Toggle -> .auto resolves .toggle
-        let toggleHarness = makeAppModelHarness(mmkvData: toggleData, isWeTypeRunning: true)
-        defer { toggleHarness.cleanup() }
-        XCTAssertEqual(toggleHarness.model.effectiveShortcutDeliveryMode, .toggle)
-
-        // 3. WeType NOT running even with PTT file on disk -> .auto resolves .toggle
-        let notRunningHarness = makeAppModelHarness(mmkvData: pttData, isWeTypeRunning: false)
-        defer { notRunningHarness.cleanup() }
-        XCTAssertEqual(notRunningHarness.model.effectiveShortcutDeliveryMode, .toggle)
+        // 3. Stored "hold" restores as .hold
+        UserDefaults.standard.set("hold", forKey: AppModel.inputShortcutTriggerModeKey)
+        let holdHarness = makeAppModelHarness()
+        defer { holdHarness.cleanup() }
+        XCTAssertEqual(holdHarness.model.shortcutTriggerMode, .hold)
+        XCTAssertEqual(holdHarness.model.effectiveShortcutDeliveryMode, .hold)
     }
 
-    // MARK: - 4. AppModel Hold-Down / Release & heldModifierKey Enrichment
+    // MARK: - 3. AppModel Hold-Down / Release & heldModifierKey Enrichment
 
     func testAppModelHoldsLeftCommandAndReleasesOnStopCancelDisconnectAndHelperExit() {
         UserDefaults.standard.set("LeftCommand", forKey: "inputShortcutKey")
-        UserDefaults.standard.set("auto", forKey: AppModel.inputShortcutTriggerModeKey)
+        UserDefaults.standard.set("hold", forKey: AppModel.inputShortcutTriggerModeKey)
 
-        let pttData = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voicePTTHotKey", value: true),
-            encodeBoolEntry(key: "voiceToggleHotKey", value: false),
-            encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true),
-            encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[55]")
-        ])
-
-        let h = makeAppModelHarness(mmkvData: pttData, isWeTypeRunning: true)
+        let h = makeAppModelHarness()
         defer { h.cleanup() }
         let model = h.model
 
@@ -441,7 +260,7 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         UserDefaults.standard.set("F8", forKey: "inputShortcutKey")
         UserDefaults.standard.set("hold", forKey: AppModel.inputShortcutTriggerModeKey)
 
-        let h = makeAppModelHarness(mmkvData: nil, isWeTypeRunning: false)
+        let h = makeAppModelHarness()
         defer { h.cleanup() }
         h.model.handleHelperMessage(["type": "device_ready"])
         h.model.handleHelperMessage(["type": "voice_press"])
@@ -459,7 +278,7 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         UserDefaults.standard.set("LeftCommand", forKey: "inputShortcutKey")
         UserDefaults.standard.set("hold", forKey: AppModel.inputShortcutTriggerModeKey)
 
-        let h = makeAppModelHarness(mmkvData: nil, isWeTypeRunning: false, initialTime: 200.0)
+        let h = makeAppModelHarness(initialTime: 200.0)
         defer { h.cleanup() }
         let model = h.model
         model.handleHelperMessage(["type": "device_ready"])
@@ -502,7 +321,7 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         UserDefaults.standard.set("LeftCommand", forKey: "inputShortcutKey")
         UserDefaults.standard.set("toggle", forKey: AppModel.inputShortcutTriggerModeKey)
 
-        let h = makeAppModelHarness(mmkvData: nil, isWeTypeRunning: false)
+        let h = makeAppModelHarness()
         defer { h.cleanup() }
         let model = h.model
 
@@ -598,7 +417,7 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         UserDefaults.standard.set("LeftCommand", forKey: "inputShortcutKey")
         UserDefaults.standard.set("toggle", forKey: AppModel.inputShortcutTriggerModeKey)
 
-        let h = makeAppModelHarness(mmkvData: nil, isWeTypeRunning: false)
+        let h = makeAppModelHarness()
         defer { h.cleanup() }
         let model = h.model
 
@@ -627,74 +446,11 @@ final class WeTypeAndHoldShortcutTests: XCTestCase {
         XCTAssertEqual(model.voicePhase, .idle)
     }
 
-    func testAutoModeLiveRefreshesWeTypeModeOnVoicePressWithoutAppActivation() throws {
-        UserDefaults.standard.set("LeftCommand", forKey: "inputShortcutKey")
-        UserDefaults.standard.set("auto", forKey: AppModel.inputShortcutTriggerModeKey)
-
-        let toggleData = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voiceToggleHotKey", value: true),
-            encodeBoolEntry(key: "voicePTTHotKey", value: false),
-            encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true),
-            encodeStringEntry(key: "voiceToggleShortcut_keyCodes", value: "[55]"),
-            encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "kkMic2ch_UID")
-        ])
-        let pttData = makeMMKVData(activeEntries: [
-            encodeBoolEntry(key: "voiceToggleHotKey", value: false),
-            encodeBoolEntry(key: "voicePTTHotKey", value: true),
-            encodeBoolEntry(key: "voiceShortcutGlobalEnabled", value: true),
-            encodeStringEntry(key: "voicePTTShortcut_keyCodes", value: "[55]"),
-            encodeStringEntry(key: "voice.input.preferredDeviceUID.v2", value: "kkMic2ch_UID")
-        ])
-
-        var currentMMKVData: Data? = toggleData
-        let h = makeAppModelHarness(
-            mmkvData: nil,
-            mmkvDataProvider: { currentMMKVData },
-            isWeTypeRunning: true
-        )
-        defer { h.cleanup() }
-        let model = h.model
-
-        XCTAssertEqual(model.effectiveShortcutDeliveryMode, .toggle)
-        model.handleHelperMessage(["type": "hid_connected", "versionNumber": 0x011B, "variant": "g9n9n_jieli_011b"])
-        model.handleHelperMessage(["type": "device_ready", "hidVersion": 0x011B, "variant": "g9n9n_jieli_011b"])
-
-        // Opt back into physical "09" voice key on 0x011B to exercise voice_press refresh flow.
-        var voiceKeyMappings = model.mappings
-        voiceKeyMappings.buttons["09"] = ButtonAction(target: "toggleVoiceRecording")
-        try model.applyMappings(voiceKeyMappings)
-
-        // User switches WeType to Hold-to-Talk without clicking kkMic window first.
-        currentMMKVData = pttData
-
-        model.handleHelperMessage(["type": "voice_press", "reason": 3])
-        model.handleHelperMessage(["type": "audio_start", "reason": 3, "delayedHostOpen": true])
-        model.handleHelperMessage(["type": "voice_release", "shortTap": true])
-        XCTAssertEqual(model.effectiveShortcutDeliveryMode, .hold)
-        XCTAssertTrue(h.postedEvents().isEmpty, "Must not hold key prematurely before stale-timeout reopen")
-
-        model.handleHelperMessage(["type": "audio_stop_ignored_stale_button_timeout"])
-
-        XCTAssertEqual(h.toggleCount(), 0, "Auto mode must refresh WeType PTT before voice_press")
-        let downs = h.postedEvents().filter { $0.keyCode == 55 && $0.isDown }
-        let upsBeforeStop = h.postedEvents().filter { $0.keyCode == 55 && !$0.isDown }
-        XCTAssertEqual(downs.count, 1)
-        XCTAssertEqual(upsBeforeStop.count, 0)
-        XCTAssertTrue(model.isRecording)
-
-        // Second tap ends hands-free and releases LeftCommand.
-        model.handleHelperMessage(["type": "voice_press", "reason": 3])
-        model.handleHelperMessage(["type": "voice_release", "shortTap": true])
-        let upsAfterStop = h.postedEvents().filter { $0.keyCode == 55 && !$0.isDown }
-        XCTAssertEqual(upsAfterStop.count, 1)
-        XCTAssertEqual(model.voicePhase, .idle)
-    }
-
     func testDelayedHostOpenColdWakeAudioStartReasonZeroEarlyWakesInToggleMode() {
         UserDefaults.standard.set("LeftCommand", forKey: "inputShortcutKey")
         UserDefaults.standard.set("toggle", forKey: AppModel.inputShortcutTriggerModeKey)
 
-        let h = makeAppModelHarness(mmkvData: nil, isWeTypeRunning: false)
+        let h = makeAppModelHarness()
         defer { h.cleanup() }
         let model = h.model
 

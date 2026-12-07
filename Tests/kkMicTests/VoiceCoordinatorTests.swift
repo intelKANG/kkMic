@@ -314,13 +314,8 @@ extension VoiceCoordinatorTests {
         let output = TestRemoteAudioOutput()
         var recordedCommands: [[String: Any]] = []
         var shortcuts = 0
-        let isolatedDoctor = WeTypeConfigDoctor(
-            settingsDataProvider: { nil },
-            isWeTypeRunning: { false },
-            audioDeviceNameResolver: { _ in nil }
-        )
         let savedTriggerMode = UserDefaults.standard.string(forKey: AppModel.inputShortcutTriggerModeKey)
-        UserDefaults.standard.set("auto", forKey: AppModel.inputShortcutTriggerModeKey)
+        UserDefaults.standard.set("toggle", forKey: AppModel.inputShortcutTriggerModeKey)
         let model = AppModel(
             autoRefreshDevices: false,
             updater: updater,
@@ -328,7 +323,6 @@ extension VoiceCoordinatorTests {
             commandSender: { recordedCommands.append($0) },
             shortcutSender: { shortcuts += 1 },
             heldShortcutPoster: { _, _, _ in },
-            weTypeDoctor: isolatedDoctor,
             targetCapturingCheck: targetCapturing,
             coldStartWakeTimeout: coldStartWakeTimeout
         )

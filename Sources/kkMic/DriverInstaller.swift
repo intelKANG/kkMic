@@ -132,8 +132,8 @@ public struct DriverInstaller: Sendable {
         try await shared.install()
     }
 
-    public static func uninstall() async throws {
-        try await shared.uninstall()
+    public static func uninstall(removeBluetoothProfile: Bool = false) async throws {
+        try await shared.uninstall(removeBluetoothProfile: removeBluetoothProfile)
     }
 
     public func install() async throws {
@@ -186,20 +186,27 @@ public struct DriverInstaller: Sendable {
         }
     }
 
-    public func uninstall() async throws {
+    public func uninstall(removeBluetoothProfile: Bool = false) async throws {
         let isSystemDestination =
             destinationDirectoryURL.standardizedFileURL == Self.defaultDestinationDirectoryURL.standardizedFileURL
-        guard hasAnyInstalledOrBackupBundles else {
+        let hadAudioBundles = hasAnyInstalledOrBackupBundles
+        guard hadAudioBundles || removeBluetoothProfile else {
             return
         }
+        let stagingPath = removeBluetoothProfile
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("kkMic-Profiles", isDirectory: true).path
+            : nil
         let command = Self.makeUninstallShellCommand(
             destinationDirectoryPath: destinationDirectoryURL.path,
             destinationPath: destinationURL.path,
-            restartCoreAudio: isSystemDestination
+            includeAudioDriverRemoval: hadAudioBundles,
+            restartCoreAudio: isSystemDestination && hadAudioBundles,
+            removeBluetoothProfileIdentifier: removeBluetoothProfile ? BluetoothLoggingProfileService.profilePayloadIdentifier : nil,
+            profileStagingPath: stagingPath
         )
         try await privilegedCommandRunner(command)
 
-        if isSystemDestination && postInstallWaitIterations > 0 {
+        if isSystemDestination && hadAudioBundles && postInstallWaitIterations > 0 {
             for _ in 0..<postInstallWaitIterations {
                 if !isDeviceAvailable {
                     break
@@ -278,21 +285,32 @@ public struct DriverInstaller: Sendable {
     internal static func makeUninstallShellCommand(
         destinationDirectoryPath: String,
         destinationPath: String,
-        restartCoreAudio: Bool
+        includeAudioDriverRemoval: Bool = true,
+        restartCoreAudio: Bool,
+        removeBluetoothProfileIdentifier: String? = nil,
+        profileStagingPath: String? = nil
     ) -> String {
-        let destDir = shellSingleQuoted(destinationDirectoryPath)
-        let dest = shellSingleQuoted(destinationPath)
-        let backupPattern = shellSingleQuoted("\(driverBundleName).previous*")
-        let legacyDest = shellSingleQuoted((destinationDirectoryPath as NSString).appendingPathComponent(legacyDriverBundleName))
-        let legacyBackupPattern = shellSingleQuoted("\(legacyDriverBundleName).previous*")
-        var steps: [String] = [
-            "/bin/rm -rf \(dest)",
-            "if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(backupPattern) -exec /bin/rm -rf {} +; fi",
-            "/bin/rm -rf \(legacyDest)",
-            "if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(legacyBackupPattern) -exec /bin/rm -rf {} +; fi"
-        ]
-        if restartCoreAudio {
-            steps.append("(/usr/bin/killall -9 coreaudiod || /usr/bin/killall coreaudiod || true)")
+        var steps: [String] = []
+        if includeAudioDriverRemoval {
+            let destDir = shellSingleQuoted(destinationDirectoryPath)
+            let dest = shellSingleQuoted(destinationPath)
+            let backupPattern = shellSingleQuoted("\(driverBundleName).previous*")
+            let legacyDest = shellSingleQuoted((destinationDirectoryPath as NSString).appendingPathComponent(legacyDriverBundleName))
+            let legacyBackupPattern = shellSingleQuoted("\(legacyDriverBundleName).previous*")
+            steps.append("/bin/rm -rf \(dest)")
+            steps.append("if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(backupPattern) -exec /bin/rm -rf {} +; fi")
+            steps.append("/bin/rm -rf \(legacyDest)")
+            steps.append("if [ -d \(destDir) ]; then /usr/bin/find \(destDir) -maxdepth 1 -name \(legacyBackupPattern) -exec /bin/rm -rf {} +; fi")
+            if restartCoreAudio {
+                steps.append("(/usr/bin/killall -9 coreaudiod || /usr/bin/killall coreaudiod || true)")
+            }
+        }
+        if let profileID = removeBluetoothProfileIdentifier, !profileID.isEmpty {
+            let quotedID = shellSingleQuoted(profileID)
+            steps.append("(/usr/bin/profiles remove -type configuration -identifier \(quotedID) -forced >/dev/null 2>&1 || true)")
+        }
+        if let stagingPath = profileStagingPath, !stagingPath.isEmpty {
+            steps.append("/bin/rm -rf \(shellSingleQuoted(stagingPath))")
         }
         return steps.joined(separator: " && ")
     }

@@ -16,6 +16,22 @@ public enum BTLERemoteReportLayout: String, Equatable, Sendable {
     case auto
 }
 
+public struct BTLERecoveryTarget: Equatable, Sendable {
+    public let peripheralUUID: UUID
+    public let layout: BTLERemoteReportLayout
+    public let nativeSingleKeyConfirmed: Bool
+
+    public init(
+        peripheralUUID: UUID,
+        layout: BTLERemoteReportLayout = .auto,
+        nativeSingleKeyConfirmed: Bool = false
+    ) {
+        self.peripheralUUID = peripheralUUID
+        self.layout = layout
+        self.nativeSingleKeyConfirmed = nativeSingleKeyConfirmed
+    }
+}
+
 public struct BTLERecoveredButtonEvent: Equatable, Sendable {
     public let buttonID: String
     public let isDown: Bool
@@ -402,23 +418,51 @@ public struct BTLEServerReportCorrelator: Sendable {
         var tainted: Bool
     }
 
-    public private(set) var targetPeripheralUUID: UUID?
-    public private(set) var layout: BTLERemoteReportLayout
-    public private(set) var nativeSingleKeyConfirmed: Bool
+    public private(set) var targetsByUUID: [UUID: BTLERecoveryTarget] = [:]
+    private var targetOrder: [UUID] = []
+
+    public var targetPeripheralUUID: UUID? {
+        if let active = targetOrder.first(where: { targetsByUUID[$0]?.nativeSingleKeyConfirmed == false }) {
+            return active
+        }
+        return targetOrder.first
+    }
+
+    public var layout: BTLERemoteReportLayout {
+        targetPeripheralUUID.flatMap { targetsByUUID[$0]?.layout } ?? .auto
+    }
+
+    public var nativeSingleKeyConfirmed: Bool {
+        !targetsByUUID.isEmpty && targetsByUUID.values.allSatisfy(\.nativeSingleKeyConfirmed)
+    }
+
+    public var hasEligibleActiveTarget: Bool {
+        targetsByUUID.values.contains(where: { !$0.nativeSingleKeyConfirmed })
+    }
 
     private var pendingDispatches: [PendingDispatch] = []
     private var recentActivityByPeripheral: [UUID: [Date]] = [:]
     private var lastUnattributedReportAt: Date?
     private var heldByPeripheral: [UUID: HeldState] = [:]
 
+    public init(targets: [BTLERecoveryTarget]) {
+        updateTargets(targets)
+    }
+
     public init(
         targetPeripheralUUID: UUID? = nil,
         layout: BTLERemoteReportLayout = .auto,
         nativeSingleKeyConfirmed: Bool = false
     ) {
-        self.targetPeripheralUUID = targetPeripheralUUID
-        self.layout = layout
-        self.nativeSingleKeyConfirmed = nativeSingleKeyConfirmed
+        if let targetPeripheralUUID {
+            let target = BTLERecoveryTarget(
+                peripheralUUID: targetPeripheralUUID,
+                layout: layout,
+                nativeSingleKeyConfirmed: nativeSingleKeyConfirmed
+            )
+            self.targetsByUUID = [targetPeripheralUUID: target]
+            self.targetOrder = [targetPeripheralUUID]
+        }
     }
 
     public mutating func updateTarget(
@@ -426,12 +470,46 @@ public struct BTLEServerReportCorrelator: Sendable {
         layout: BTLERemoteReportLayout = .auto,
         nativeSingleKeyConfirmed: Bool = false
     ) {
-        if targetPeripheralUUID != peripheralUUID || nativeSingleKeyConfirmed {
+        let previousSingle = targetPeripheralUUID
+        let nextTargets: [BTLERecoveryTarget] = peripheralUUID.map {
+            [BTLERecoveryTarget(
+                peripheralUUID: $0,
+                layout: layout,
+                nativeSingleKeyConfirmed: nativeSingleKeyConfirmed
+            )]
+        } ?? []
+        if previousSingle != peripheralUUID || nativeSingleKeyConfirmed {
             resetTransientState()
         }
-        self.targetPeripheralUUID = peripheralUUID
-        self.layout = layout
-        self.nativeSingleKeyConfirmed = nativeSingleKeyConfirmed
+        updateTargets(nextTargets)
+    }
+
+    public mutating func updateTargets(_ targets: [BTLERecoveryTarget]) {
+        var nextMap: [UUID: BTLERecoveryTarget] = [:]
+        var nextOrder: [UUID] = []
+        for target in targets {
+            if nextMap[target.peripheralUUID] == nil {
+                nextOrder.append(target.peripheralUUID)
+            }
+            nextMap[target.peripheralUUID] = target
+        }
+
+        if nextMap.isEmpty {
+            targetsByUUID.removeAll()
+            targetOrder.removeAll()
+            resetTransientState()
+            return
+        }
+
+        for existingUUID in heldByPeripheral.keys {
+            guard let updated = nextMap[existingUUID], !updated.nativeSingleKeyConfirmed else {
+                heldByPeripheral.removeValue(forKey: existingUUID)
+                continue
+            }
+        }
+
+        targetsByUUID = nextMap
+        targetOrder = nextOrder
     }
 
     public mutating func resetTransientState() {
@@ -475,7 +553,7 @@ public struct BTLEServerReportCorrelator: Sendable {
         pruneStaleHolds(referenceTime: timestamp)
         pruneOldDispatchesAndActivity(referenceTime: timestamp)
 
-        guard !nativeSingleKeyConfirmed, let targetUUID = targetPeripheralUUID else {
+        guard hasEligibleActiveTarget else {
             return .none
         }
 
@@ -489,39 +567,32 @@ public struct BTLEServerReportCorrelator: Sendable {
             return .none
         }
 
-        let matchedIndex = inWindowIndices.first
-        let matchedUUID = matchedIndex.map { pendingDispatches[$0].peripheralUUID }
-
-        guard let decodedButtons = BTLEServerButtonDecoder.decode(
-            reportID: reportID,
-            payload: payload,
-            layout: layout,
-            payloadOnly: true
-        ) else {
-            if let idx = matchedIndex, let uuid = matchedUUID, uuid != targetUUID {
-                pendingDispatches.remove(at: idx)
-                return .none
-            }
-            if let idx = matchedIndex {
-                pendingDispatches.remove(at: idx)
-            }
-            taintAllHeldStates()
-            lastUnattributedReportAt = timestamp
-            return .none
-        }
-
-        if let idx = matchedIndex, let uuid = matchedUUID {
+        if let idx = inWindowIndices.first {
+            let uuid = pendingDispatches[idx].peripheralUUID
             pendingDispatches.remove(at: idx)
-            guard uuid == targetUUID else {
+
+            guard let target = targetsByUUID[uuid], !target.nativeSingleKeyConfirmed else {
                 return .none
             }
-            if hasOtherPeripheralActivity(excluding: targetUUID, near: timestamp)
+
+            guard let decodedButtons = BTLEServerButtonDecoder.decode(
+                reportID: reportID,
+                payload: payload,
+                layout: target.layout,
+                payloadOnly: true
+            ) else {
+                taintAllHeldStates()
+                lastUnattributedReportAt = timestamp
+                return .none
+            }
+
+            if hasOtherPeripheralActivity(excluding: uuid, near: timestamp)
                 || hasUnattributedActivity(near: timestamp) {
                 taintAllHeldStates()
                 return .none
             }
             return applyTransition(
-                peripheralUUID: targetUUID,
+                peripheralUUID: uuid,
                 reportID: reportID,
                 payloadLength: payload.count,
                 newButtons: decodedButtons,
@@ -530,21 +601,28 @@ public struct BTLEServerReportCorrelator: Sendable {
         }
 
         // Dispatch-less all-zero release fallback
-        let isAllZero = decodedButtons.isEmpty && payload.allSatisfy { $0 == 0x00 }
-        if isAllZero,
-           heldByPeripheral.count == 1,
-           let held = heldByPeripheral[targetUUID],
-           !held.buttons.isEmpty,
+        let activeHolds = heldByPeripheral.filter { !$0.value.buttons.isEmpty }
+        if activeHolds.count == 1,
+           let (heldUUID, held) = activeHolds.first,
+           let target = targetsByUUID[heldUUID],
+           !target.nativeSingleKeyConfirmed,
+           let decodedButtons = BTLEServerButtonDecoder.decode(
+               reportID: reportID,
+               payload: payload,
+               layout: target.layout,
+               payloadOnly: true
+           ),
+           decodedButtons.isEmpty && payload.allSatisfy({ $0 == 0x00 }),
            !held.tainted,
            held.reportID == reportID,
            payload.count >= 1,
            payload.count <= held.maxLength {
             let elapsed = timestamp.timeIntervalSince(held.pressedAt)
             if elapsed >= 0 && elapsed <= Self.maxHeldDuration
-                && !hasOtherPeripheralActivity(excluding: targetUUID, near: timestamp)
+                && !hasOtherPeripheralActivity(excluding: heldUUID, near: timestamp)
                 && !hasUnattributedActivity(near: timestamp) {
                 return applyTransition(
-                    peripheralUUID: targetUUID,
+                    peripheralUUID: heldUUID,
                     reportID: reportID,
                     payloadLength: payload.count,
                     newButtons: [],
@@ -564,7 +642,7 @@ public struct BTLEServerReportCorrelator: Sendable {
     ) -> BTLEServerCorrelatorOutcome {
         pruneOldDispatchesAndActivity(referenceTime: timestamp)
 
-        guard !nativeSingleKeyConfirmed, let targetUUID = targetPeripheralUUID else {
+        guard hasEligibleActiveTarget else {
             return .none
         }
 
@@ -579,27 +657,32 @@ public struct BTLEServerReportCorrelator: Sendable {
         if let idx = inWindowIndices.first {
             let uuid = pendingDispatches[idx].peripheralUUID
             pendingDispatches.remove(at: idx)
-            if uuid == targetUUID {
-                return .redacted(attributedPeripheralUUID: targetUUID, reportID: reportID, timestamp: timestamp)
+            if let target = targetsByUUID[uuid], !target.nativeSingleKeyConfirmed {
+                return .redacted(attributedPeripheralUUID: uuid, reportID: reportID, timestamp: timestamp)
             }
             return .none
         }
 
         // Unattributed <private> (e.g. profile removed so bluetoothd also redacts device UUID)
-        let reportMatchesLayout: Bool
-        switch layout {
-        case .auto:
-            reportMatchesLayout = (reportID == 1 || reportID == 2)
-        case .indexedReport1:
-            reportMatchesLayout = (reportID == 1)
-        case .consumerReport2:
-            reportMatchesLayout = (reportID == 2)
+        let eligibleTargets = targetsByUUID.values.filter { !$0.nativeSingleKeyConfirmed }
+        let reportMatchesAnyLayout = eligibleTargets.contains { target in
+            switch target.layout {
+            case .auto:
+                return reportID == 1 || reportID == 2
+            case .indexedReport1:
+                return reportID == 1
+            case .consumerReport2:
+                return reportID == 2
+            }
         }
-        guard reportMatchesLayout else {
+        guard reportMatchesAnyLayout else {
             return .none
         }
-        guard !hasOtherPeripheralActivity(excluding: targetUUID, near: timestamp) else {
-            return .none
+        let eligibleUUIDs = Set(eligibleTargets.map(\.peripheralUUID))
+        for (uuid, timestamps) in recentActivityByPeripheral where !eligibleUUIDs.contains(uuid) {
+            if timestamps.contains(where: { abs(timestamp.timeIntervalSince($0)) <= Self.activityWindow }) {
+                return .none
+            }
         }
         return .redacted(attributedPeripheralUUID: nil, reportID: reportID, timestamp: timestamp)
     }
@@ -857,6 +940,16 @@ public final class BTLEServerLogRecovery {
         }
     }
 
+    public func updateTargets(_ targets: [BTLERecoveryTarget]) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.correlator.updateTargets(targets)
+            if self.isStarted {
+                self.reconcileLocked()
+            }
+        }
+    }
+
     public func start(profileStatus: BluetoothLoggingProfileStatus) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -921,7 +1014,7 @@ public final class BTLEServerLogRecovery {
             return
         }
 
-        guard correlator.targetPeripheralUUID != nil else {
+        guard correlator.hasEligibleActiveTarget else {
             teardownProcessLocked()
             transitionStateLocked(.waitingForRemote)
             return
@@ -1019,7 +1112,7 @@ public final class BTLEServerLogRecovery {
             && !redactedLatched
             && lastProfileStatus == .installed
             && !correlator.nativeSingleKeyConfirmed
-            && correlator.targetPeripheralUUID != nil
+            && correlator.hasEligibleActiveTarget
     }
 
     private func scheduleRestartLocked(reason: String) {

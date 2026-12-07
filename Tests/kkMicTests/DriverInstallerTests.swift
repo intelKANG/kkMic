@@ -350,4 +350,69 @@ final class DriverInstallerTests: XCTestCase {
             XCTAssertEqual(format.mBitsPerChannel, 32)
         }
     }
+
+    func testUninstallWithBluetoothProfileRemovesProfileEvenWhenAudioDriverAlreadyRemoved() async throws {
+        let halDir = tempRoot.appendingPathComponent("EmptyHAL", isDirectory: true)
+        try FileManager.default.createDirectory(at: halDir, withIntermediateDirectories: true)
+
+        let combinedCommand = DriverInstaller.makeUninstallShellCommand(
+            destinationDirectoryPath: halDir.path,
+            destinationPath: halDir.appendingPathComponent("kkMic.driver").path,
+            includeAudioDriverRemoval: true,
+            restartCoreAudio: true,
+            removeBluetoothProfileIdentifier: BluetoothLoggingProfileService.profilePayloadIdentifier,
+            profileStagingPath: "/tmp/kkMic-Profiles"
+        )
+        XCTAssertTrue(combinedCommand.contains("coreaudiod"))
+        XCTAssertTrue(combinedCommand.contains("/usr/bin/profiles remove -type configuration -identifier 'local.kkvoice.bluetooth-logging' -forced"))
+        XCTAssertTrue(combinedCommand.contains("/bin/rm -rf '/tmp/kkMic-Profiles'"))
+
+        let profileOnlyCommand = DriverInstaller.makeUninstallShellCommand(
+            destinationDirectoryPath: halDir.path,
+            destinationPath: halDir.appendingPathComponent("kkMic.driver").path,
+            includeAudioDriverRemoval: false,
+            restartCoreAudio: false,
+            removeBluetoothProfileIdentifier: BluetoothLoggingProfileService.profilePayloadIdentifier,
+            profileStagingPath: "/tmp/kkMic-Profiles"
+        )
+        XCTAssertFalse(profileOnlyCommand.contains("coreaudiod"))
+        XCTAssertTrue(profileOnlyCommand.contains("/usr/bin/profiles remove -type configuration -identifier 'local.kkvoice.bluetooth-logging' -forced"))
+
+        let capturedCommand = AtomicStringBox()
+        let uninstaller = DriverInstaller(
+            destinationDirectoryURL: halDir,
+            privilegedCommandRunner: { command in
+                capturedCommand.value = command
+            },
+            postInstallWaitIterations: 0
+        )
+
+        // With removeBluetoothProfile: false and empty HAL dir -> no privileged command needed
+        try await uninstaller.uninstall(removeBluetoothProfile: false)
+        XCTAssertNil(capturedCommand.value)
+
+        // With removeBluetoothProfile: true and empty HAL dir -> still removes Bluetooth profile
+        try await uninstaller.uninstall(removeBluetoothProfile: true)
+        let cmd = try XCTUnwrap(capturedCommand.value)
+        XCTAssertTrue(cmd.contains("local.kkvoice.bluetooth-logging"))
+        XCTAssertFalse(cmd.contains("coreaudiod"))
+    }
+}
+
+private final class AtomicStringBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: String?
+
+    var value: String? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storage = newValue
+        }
+    }
 }
