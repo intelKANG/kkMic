@@ -75,4 +75,91 @@ final class RemoteBridgeTests: XCTestCase {
         XCTAssertEqual(trigger["modifiers"] as? [String], ["command", "shift"])
     }
 
+    func testEOFCleanupAndAudioFramePredecodingAndRapidRestart() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appendingPathComponent("fake-helper")
+        let samplePCM = Data([0x01, 0x02, 0x03, 0x04])
+        let pcmB64 = samplePCM.base64EncodedString()
+        let script = """
+        #!/bin/sh
+        while IFS= read -r line; do
+          case "$line" in
+            *configure*)
+              printf '{"type":"configured"}\\n'
+              printf '{"type":"audio_frame","sampleRate":16000,"pcmBase64":"\(pcmB64)"}\\n'
+              ;;
+            *shutdown*)
+              exit 0
+              ;;
+          esac
+        done
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let bridge = RemoteBridge()
+        let firstAudio = expectation(description: "first audio_frame decoded")
+        let secondConfigured = expectation(description: "second instance configured after rapid stop->start")
+        var phase = 0
+        var decodedPCM: Data?
+
+        bridge.onMessage = { message in
+            switch message["type"] as? String {
+            case "audio_frame":
+                if phase == 0 {
+                    phase = 1
+                    decodedPCM = message["_pcmData"] as? Data
+                    firstAudio.fulfill()
+                    // Rapid stop -> immediate start must work without being ignored
+                    bridge.stop()
+                    do {
+                        try bridge.start(helperURL: executable)
+                    } catch {
+                        XCTFail("Rapid restart failed: \(error)")
+                    }
+                }
+            case "configured":
+                if phase == 1 {
+                    phase = 2
+                    secondConfigured.fulfill()
+                }
+            default:
+                break
+            }
+        }
+
+        try bridge.start(helperURL: executable)
+        wait(for: [firstAudio, secondConfigured], timeout: 4)
+        XCTAssertEqual(decodedPCM, samplePCM)
+
+        // Synchronous stop terminates child cleanly without hanging
+        bridge.stopSynchronously(timeout: 0.5)
+    }
+
+    func testEOFDoesNotSpinWhenHelperExitsImmediately() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appendingPathComponent("immediate-eof-helper")
+        let script = """
+        #!/bin/sh
+        printf '{"type":"hello"}\\n'
+        exit 0
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let exited = expectation(description: "exited cleanly after EOF")
+        let bridge = RemoteBridge()
+        bridge.onMessage = { message in
+            if message["type"] as? String == "helper_process_exited" {
+                exited.fulfill()
+            }
+        }
+        try? bridge.start(helperURL: executable)
+        wait(for: [exited], timeout: 3)
+    }
+
 }

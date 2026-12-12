@@ -5,8 +5,30 @@ import Foundation
 public protocol RemoteAudioOutput: AnyObject {
     func start(deviceUID: String, sampleRate: Int, channels: Int,
                render: @escaping (Int) -> [Float]) throws
+    /// Zero-allocation real-time render callback writing `frameCount * channels` interleaved floats
+    /// directly into `destination`.
+    func start(deviceUID: String, sampleRate: Int, channels: Int,
+               renderInto: @escaping (UnsafeMutablePointer<Float>, Int) -> Void) throws
     /// Must stop callbacks and release the output device before returning.
     func stop()
+}
+
+public extension RemoteAudioOutput {
+    func start(deviceUID: String, sampleRate: Int, channels: Int,
+               renderInto: @escaping (UnsafeMutablePointer<Float>, Int) -> Void) throws {
+        try start(deviceUID: deviceUID, sampleRate: sampleRate, channels: channels) { frames in
+            let safeFrames = max(0, frames)
+            var output = [Float](repeating: 0, count: safeFrames * channels)
+            if safeFrames > 0 {
+                output.withUnsafeMutableBufferPointer { buf in
+                    if let base = buf.baseAddress {
+                        renderInto(base, safeFrames)
+                    }
+                }
+            }
+            return output
+        }
+    }
 }
 
 public enum RemoteAudioBridgeError: Error {
@@ -38,8 +60,12 @@ public final class RemoteAudioBridge {
         session = id
         do {
             try output.start(deviceUID: deviceUID, sampleRate: RemotePCMBuffer.outputRate,
-                             channels: RemotePCMBuffer.channels) { [weak buffer] frames in
-                buffer?.render(frameCount: frames, session: id) ?? Array(repeating: 0, count: max(0, frames) * 2)
+                             channels: RemotePCMBuffer.channels) { [weak buffer] destination, frames in
+                if let buffer {
+                    buffer.render(into: destination, frameCount: frames, session: id)
+                } else if frames > 0 {
+                    destination.initialize(repeating: 0, count: frames * RemotePCMBuffer.channels)
+                }
             }
             return id
         } catch {
@@ -61,7 +87,7 @@ public final class RemoteAudioBridge {
         let active = (session != nil)
         lifecycleLock.unlock()
         guard active else { return }
-        buffer.holdRender(until: ProcessInfo.processInfo.systemUptime + duration)
+        buffer.holdRender(until: KKCoreAudioHelpers.monotonicUptimeSeconds() + duration)
     }
 
     /// An obsolete stop cannot close an active later session.

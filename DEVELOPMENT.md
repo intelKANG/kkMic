@@ -36,16 +36,11 @@ The app sends JSON-line commands to `kkMicRemoteHelper`. Keep command ordering s
 Run all checks before packaging:
 
 ```sh
-swift test
-./SessionTests/run.sh
-./AudioTests/run.sh
-./NativeTests/run.sh
-./KeyboardTests/run.sh
-./SnapNoteTests/run.sh
+./Scripts/run-all-tests.sh
 ./Scripts/build-app.sh
 ```
 
-The main Swift package `kkMic` targets **macOS 13.0+** (`Package.swift` `platforms: [.macOS(.v13)]`), while `Scripts/build-helper.sh` and `Driver/build-blackhole-driver.sh` compile universal (`arm64` + `x86_64`) binaries with `MACOSX_DEPLOYMENT_TARGET=12.0`.
+The main Swift package `kkMic` and `Scripts/build-helper.sh` target **macOS 13.0+** on **Apple Silicon** (`arm64` only; Intel Macs are not supported), while `Driver/build-blackhole-driver.sh` compiles `kkMic.driver` from BlackHole source.
 
 `Scripts/build-app.sh` automatically runs `Driver/build-blackhole-driver.sh` when `.build/kkMic.driver` is not yet built, builds `kkMicRemoteHelper.app`, compiles the Swift package in release mode, copies the icon, helper, `kkMic.driver`, and `BlackHole-GPL-3.0.txt` into `dist/kkMic.app`, and signs inside-out (`kkMic.driver` → `kkMicRemoteHelper.app` → `kkMic.app`) using the dynamically detected local Apple signing identity (`CODESIGN_IDENTITY` override → `Developer ID Application` → `Apple Development` with `--options runtime`, falling back to `-` ad-hoc signing when no certificate is present).
 

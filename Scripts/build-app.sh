@@ -71,7 +71,13 @@ if is_blackhole_built_driver "$driver_build"; then
   fi
   codesign --verify --deep --strict "$contents/Resources/kkMic.driver"
 else
-  print -u2 "Warning: skipping kkMic.driver bundling (not built from BlackHole source)."
+  if [[ "${ALLOW_MISSING_DRIVER:-0}" == "1" ]]; then
+    print -u2 "Warning: skipping kkMic.driver bundling (ALLOW_MISSING_DRIVER=1)."
+  else
+    print -u2 "Error: kkMic.driver is missing or not built from BlackHole source ($driver_build)."
+    print -u2 "Run Driver/build-blackhole-driver.sh with full Xcode selected, or set ALLOW_MISSING_DRIVER=1 for unsigned local testing."
+    exit 1
+  fi
 fi
 
 app_entitlements="$root/Native/kkMic.entitlements"

@@ -10,6 +10,6 @@ let package = Package(
         .target(name: "RemoteAudio", path: "Audio"),
         .target(name: "SnapNote", path: "SnapNote", exclude: ["INTEGRATION.md"]),
         .executableTarget(name: "kkMic", dependencies: ["VoiceSessions", "RemoteAudio", "SnapNote"], path: "Sources/kkMic"),
-        .testTarget(name: "kkMicTests", dependencies: ["kkMic", "VoiceSessions", "RemoteAudio"], path: "Tests/kkMicTests")
+        .testTarget(name: "kkMicTests", dependencies: ["kkMic", "VoiceSessions", "RemoteAudio", "SnapNote"], path: "Tests/kkMicTests")
     ]
 )

@@ -236,3 +236,210 @@ do {
     fputs("FAIL: \(error)\n", stderr)
     exit(1)
 }
+
+// CoreAudio stop recovery on kAudioHardwareBadObjectError / kAudioHardwareBadDeviceError and deinit cleanup.
+do {
+    let dummyProc: AudioDeviceIOProcID = { _, _, _, _, _, _, _ in noErr }
+
+    var outStopCalls = 0
+    let outBadObj = KKCoreAudioOutput { _, _ in
+        outStopCalls += 1
+        return (kAudioHardwareBadObjectError, kAudioHardwareBadObjectError)
+    }
+    outBadObj.installActiveHandleForTesting(device: 42, ioProc: dummyProc)
+    expect(outBadObj.isRunning, "output active before stop")
+    outBadObj.stop()
+    expect(!outBadObj.isRunning, "output clears handle on kAudioHardwareBadObjectError")
+    expect(outBadObj.lastStopError != nil, "output records stop error")
+    expect(outStopCalls == 1, "output stopper called once")
+
+    let outBadDev = KKCoreAudioOutput { _, _ in (kAudioHardwareBadDeviceError, kAudioHardwareBadDeviceError) }
+    outBadDev.installActiveHandleForTesting(device: 43, ioProc: dummyProc)
+    outBadDev.stop()
+    expect(!outBadDev.isRunning, "output clears handle on kAudioHardwareBadDeviceError")
+
+    let outTransient = KKCoreAudioOutput { _, _ in (noErr, kAudioHardwareUnspecifiedError) }
+    outTransient.installActiveHandleForTesting(device: 44, ioProc: dummyProc)
+    outTransient.stop()
+    expect(outTransient.isRunning, "output retains handle on transient destroy error")
+
+    var outDeinitStops = 0
+    do {
+        let ephemeral = KKCoreAudioOutput { _, _ in
+            outDeinitStops += 1
+            return (noErr, noErr)
+        }
+        ephemeral.installActiveHandleForTesting(device: 45, ioProc: dummyProc)
+    }
+    expect(outDeinitStops == 1, "KKCoreAudioOutput deinit calls stop()")
+
+    let inBadObj = KKCoreAudioInputDriver { _, _ in (kAudioHardwareBadObjectError, kAudioHardwareBadObjectError) }
+    inBadObj.installActiveHandleForTesting(device: 52, ioProc: dummyProc)
+    inBadObj.stop()
+    expect(!inBadObj.isRunning, "input clears handle on kAudioHardwareBadObjectError")
+
+    var inDeinitStops = 0
+    do {
+        let ephemeral = KKCoreAudioInputDriver { _, _ in
+            inDeinitStops += 1
+            return (noErr, noErr)
+        }
+        ephemeral.installActiveHandleForTesting(device: 53, ioProc: dummyProc)
+    }
+    expect(inDeinitStops == 1, "KKCoreAudioInputDriver deinit calls stop()")
+    print("PASS: CoreAudio stop recovery on device removal and deinit cleanup")
+}
+
+// Zero-allocation KKCoreAudioOutput.write(renderInto:) for interleaved and planar buffers.
+do {
+    let memorySize = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.stride
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: memorySize, alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    let list = raw.assumingMemoryBound(to: AudioBufferList.self)
+    list.initialize(to: AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer()))
+    defer { list.deinitialize(count: 1) }
+
+    let interleaved = UnsafeMutablePointer<Float>.allocate(capacity: 6)
+    let left = UnsafeMutablePointer<Float>.allocate(capacity: 300)
+    let right = UnsafeMutablePointer<Float>.allocate(capacity: 300)
+    defer {
+        interleaved.deallocate()
+        left.deallocate()
+        right.deallocate()
+    }
+
+    list.pointee.mNumberBuffers = 1
+    var buffers = UnsafeMutableAudioBufferListPointer(list)
+    buffers[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 24, mData: UnsafeMutableRawPointer(interleaved))
+    KKCoreAudioOutput.write(list) { dst, frames in
+        expect(frames == 3, "interleaved renderInto frame count")
+        for i in 0..<frames {
+            dst[i * 2] = Float(i + 1) * 0.1
+            dst[i * 2 + 1] = Float(i + 1) * 0.2
+        }
+    }
+    expect(approximately(interleaved[0], 0.1) && approximately(interleaved[5], 0.6), "interleaved renderInto output")
+
+    // Planar spanning >128 frames to exercise multi-chunk stack scratch path.
+    list.pointee.mNumberBuffers = 2
+    buffers = UnsafeMutableAudioBufferListPointer(list)
+    buffers[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 300 * 4, mData: UnsafeMutableRawPointer(left))
+    buffers[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 300 * 4, mData: UnsafeMutableRawPointer(right))
+    var emitted = 0
+    KKCoreAudioOutput.write(list) { dst, frames in
+        for i in 0..<frames {
+            let v = Float(emitted + i) * 0.001
+            dst[i * 2] = v
+            dst[i * 2 + 1] = -v
+        }
+        emitted += frames
+    }
+    expect(emitted == 300, "planar renderInto emitted all 300 frames across chunks")
+    expect(approximately(left[299], 0.299) && approximately(right[299], -0.299), "planar renderInto multi-chunk values")
+    print("PASS: zero-allocation renderInto interleaved and multi-chunk planar output")
+}
+
+// Multi-channel MacMicrophonePCMBuffer.extractMonoFloats & format validation.
+do {
+    let memorySize = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.stride
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: memorySize, alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    let list = raw.assumingMemoryBound(to: AudioBufferList.self)
+    list.initialize(to: AudioBufferList(mNumberBuffers: 2, mBuffers: AudioBuffer()))
+    defer { list.deinitialize(count: 1) }
+
+    // Two buffers, each 2-channel interleaved Float32, 2 frames = 4 floats (16 bytes) each.
+    var buf0Data: [Float] = [0.2, 0.4, 0.6, 0.8]
+    var buf1Data: [Float] = [0.6, 0.8, 0.2, 0.4]
+    let validFloatFormat = AudioStreamBasicDescription(
+        mSampleRate: 48_000,
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 8,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: 8,
+        mChannelsPerFrame: 4,
+        mBitsPerChannel: 32,
+        mReserved: 0
+    )
+    buf0Data.withUnsafeMutableBytes { b0 in
+        buf1Data.withUnsafeMutableBytes { b1 in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            buffers[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: b0.baseAddress)
+            buffers[1] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: b1.baseAddress)
+            let mono = MacMicrophonePCMBuffer.extractMonoFloats(from: list, format: validFloatFormat)
+            expect(mono?.count == 2, "multi-buffer 2ch extract frame count must divide by sampleSize * channels")
+            expect(approximately(mono![0], 0.5) && approximately(mono![1], 0.5), "multi-buffer 2ch downmix averages all 4 channels")
+        }
+    }
+
+    // Format validation: reject NaN sample rate, big-endian, non-packed, unsigned Int16.
+    var badNaN = validFloatFormat; badNaN.mSampleRate = .nan
+    expect(!MacMicrophonePCMBuffer.isSupportedInputFormat(badNaN), "reject NaN sample rate")
+    var badInf = validFloatFormat; badInf.mSampleRate = .infinity
+    expect(!MacMicrophonePCMBuffer.isSupportedInputFormat(badInf), "reject infinite sample rate")
+    var badEndian = validFloatFormat; badEndian.mFormatFlags |= kAudioFormatFlagIsBigEndian
+    expect(!MacMicrophonePCMBuffer.isSupportedInputFormat(badEndian), "reject big-endian")
+    var badUnpacked = validFloatFormat; badUnpacked.mFormatFlags &= ~kAudioFormatFlagIsPacked
+    expect(!MacMicrophonePCMBuffer.isSupportedInputFormat(badUnpacked), "reject non-packed")
+    let unsignedInt16 = AudioStreamBasicDescription(
+        mSampleRate: 48_000,
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 2,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: 2,
+        mChannelsPerFrame: 1,
+        mBitsPerChannel: 16,
+        mReserved: 0
+    )
+    expect(!MacMicrophonePCMBuffer.isSupportedInputFormat(unsignedInt16), "reject unsigned Int16")
+    var signedInt16 = unsignedInt16; signedInt16.mFormatFlags |= kAudioFormatFlagIsSignedInteger
+    expect(MacMicrophonePCMBuffer.isSupportedInputFormat(signedInt16), "accept packed little-endian signed Int16")
+    print("PASS: multi-channel extractMonoFloats and input format validation")
+}
+
+// AudioSourceRouter synchronous onPermissionDenied + deferred input.start on .notDetermined.
+do {
+    final class TrackingInputDriver: MacMicrophoneInputDriver {
+        var startCount = 0
+        var startedUID: String?
+        var lastStopError: String? = nil
+        func start(deviceUID: String, onInput: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription) -> Void) throws {
+            startCount += 1
+            startedUID = deviceUID
+        }
+        func stop() { startedUID = nil }
+    }
+
+    let sink = FakeOutput()
+    let input = TrackingInputDriver()
+    var deniedCallbacks = 0
+    let macSource = MacMicrophoneSource(
+        input: input,
+        output: sink,
+        permissionCheck: { .notDetermined },
+        permissionRequest: { completion in completion(false) }
+    )
+    let builtIn = KKAudioInputDevice(uid: "BuiltInMicrophoneDevice", name: "MacBook Pro麦克风", transportType: kAudioDeviceTransportTypeBuiltIn)
+    let suite = "local.kkmic.syncdeny.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let router = AudioSourceRouter(
+        output: sink,
+        remoteBridge: RemoteAudioBridge(output: sink),
+        macSource: macSource,
+        userDefaults: defaults,
+        listDevices: { [builtIn] },
+        defaultUIDProvider: { "BuiltInMicrophoneDevice" }
+    )
+    router.onPermissionDenied = { deniedCallbacks += 1 }
+    _ = try router.beginSession(session: UUID(), virtualDeviceUID: "kkMic2ch_UID", remoteReady: false)
+    expect(deniedCallbacks == 1, "synchronous denial notified")
+    expect(router.currentSource == nil, "router currentSource not overwritten after synchronous denial")
+    expect(input.startCount == 0, "input.start deferred and never called when permission denied")
+    print("PASS: synchronous permission denial state safety and deferred input start")
+} catch {
+    fputs("FAIL: \(error)\n", stderr)
+    exit(1)
+}

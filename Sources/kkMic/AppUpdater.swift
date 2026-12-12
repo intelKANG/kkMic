@@ -180,7 +180,22 @@ public final class AppUpdater: ObservableObject {
     public nonisolated static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/intelKANG/kkMic/releases/latest")!
     public nonisolated static let releasesPageURL = URL(string: "https://github.com/intelKANG/kkMic/releases")!
     public nonisolated static let expectedBundleIdentifier = "local.kkvoice.app"
+    public nonisolated static let expectedTeamIdentifier = "AR7E4MUM8B"
+    public nonisolated static let allowedDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    ]
     public nonisolated static let periodicCheckInterval: TimeInterval = 6 * 3600
+
+    nonisolated public static func isAllowedDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              allowedDownloadHosts.contains(host) else {
+            return false
+        }
+        return true
+    }
 
     public static let shared = AppUpdater()
 
@@ -211,21 +226,22 @@ public final class AppUpdater: ObservableObject {
     private let currentVersionProvider: @Sendable () -> String
     private let currentBundleURLProvider: @Sendable () -> URL
     private let releaseDataFetcher: @Sendable (URL) async throws -> Data
-    private let archiveDownloader: @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> URL
+    private let archiveDownloader: (@Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> URL)?
     private let bundleVerifier: @Sendable (URL, URL) throws -> Void
     private let installerLauncher: @Sendable (URL, URL, URL) throws -> Void
     private let alertPresenter: (@MainActor (ReleaseInfo) -> Bool)?
     private let upToDateAlertPresenter: (@MainActor (String) -> Void)?
 
-    private var periodicTimer: Timer?
+    private nonisolated(unsafe) var periodicTimer: Timer?
     private var activeTask: Task<Void, Never>?
+    private var isPresentingAlert: Bool = false
 
     public init(
         userDefaults: UserDefaults = .standard,
         currentVersionProvider: @escaping @Sendable () -> String = AppUpdater.defaultCurrentVersion,
         currentBundleURLProvider: @escaping @Sendable () -> URL = { Bundle.main.bundleURL },
         releaseDataFetcher: @escaping @Sendable (URL) async throws -> Data = AppUpdater.defaultFetchReleaseData,
-        archiveDownloader: @escaping @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> URL = AppUpdater.defaultDownloadArchive,
+        archiveDownloader: (@Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> URL)? = nil,
         bundleVerifier: @escaping @Sendable (URL, URL) throws -> Void = AppUpdater.verifyExtractedAppBundle,
         installerLauncher: @escaping @Sendable (URL, URL, URL) throws -> Void = AppUpdater.defaultLaunchReplacementAndTerminate,
         alertPresenter: (@MainActor (ReleaseInfo) -> Bool)? = nil,
@@ -258,6 +274,12 @@ public final class AppUpdater: ObservableObject {
         if enablePeriodicTimer && self.autoCheckEnabled {
             startPeriodicTimer()
         }
+    }
+
+    deinit {
+        periodicTimer?.invalidate()
+        periodicTimer = nil
+        activeTask?.cancel()
     }
 
     // MARK: - Convenience State Properties for UI
@@ -418,15 +440,32 @@ public final class AppUpdater: ObservableObject {
 
     public func installUpdateAsync(_ info: ReleaseInfo) async {
         guard !isBusy else { return }
+        guard Self.isAllowedDownloadURL(info.downloadURL) else {
+            state = .failed(AppUpdaterError.downloadFailed(
+                L10n.t("不受信任的更新下载地址", "Untrusted update download URL")
+            ).localizedDescription)
+            return
+        }
         state = .downloading(progress: 0.0, version: info.version)
 
         let stageRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("kkmic-update.\(UUID().uuidString)", isDirectory: true)
 
-        do {
-            try FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
+        var externalZipToClean: URL?
+        defer {
+            if let externalZipToClean {
+                try? FileManager.default.removeItem(at: externalZipToClean)
+            }
+        }
 
-            let zipURL = try await archiveDownloader(info.downloadURL) { [weak self] fraction in
+        do {
+            try FileManager.default.createDirectory(
+                at: stageRoot,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+
+            let progressHandler: @Sendable (Double) -> Void = { [weak self] fraction in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if case .downloading = self.state {
@@ -435,10 +474,28 @@ public final class AppUpdater: ObservableObject {
                 }
             }
 
+            let zipURL: URL
+            if let customDownloader = archiveDownloader {
+                zipURL = try await customDownloader(info.downloadURL, progressHandler)
+                if zipURL.deletingLastPathComponent().standardizedFileURL != stageRoot.standardizedFileURL {
+                    externalZipToClean = zipURL
+                }
+            } else {
+                zipURL = try await Self.downloadArchive(
+                    from: info.downloadURL,
+                    into: stageRoot,
+                    onProgress: progressHandler
+                )
+            }
+
             state = .installing(version: info.version)
 
             let extractDir = stageRoot.appendingPathComponent("extracted", isDirectory: true)
-            try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: extractDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
 
             let currentBundleURL = currentBundleURLProvider()
             let verifier = self.bundleVerifier
@@ -452,8 +509,9 @@ public final class AppUpdater: ObservableObject {
                 return appURL
             }.value
 
-            if zipURL.deletingLastPathComponent().standardizedFileURL != stageRoot.standardizedFileURL {
-                try? FileManager.default.removeItem(at: zipURL)
+            if let externalZip = externalZipToClean {
+                try? FileManager.default.removeItem(at: externalZip)
+                externalZipToClean = nil
             }
 
             let targetBundleURL = Self.resolveTargetAppBundleURL(from: currentBundleURL)
@@ -479,7 +537,15 @@ public final class AppUpdater: ObservableObject {
 
         let notes = (json["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let htmlURLString = (json["html_url"] as? String) ?? releasesPageURL.absoluteString
-        let htmlURL = URL(string: htmlURLString) ?? releasesPageURL
+        let parsedHTMLURL = URL(string: htmlURLString)
+        let htmlURL: URL
+        if let parsedHTMLURL,
+           parsedHTMLURL.scheme?.lowercased() == "https",
+           parsedHTMLURL.host?.lowercased() == "github.com" {
+            htmlURL = parsedHTMLURL
+        } else {
+            htmlURL = releasesPageURL
+        }
 
         guard let assets = json["assets"] as? [[String: Any]] else {
             throw AppUpdaterError.noDownloadAssetFound
@@ -494,7 +560,8 @@ public final class AppUpdater: ObservableObject {
             guard let name = asset["name"] as? String,
                   name.lowercased().hasSuffix(".zip"),
                   let urlString = asset["browser_download_url"] as? String,
-                  let url = URL(string: urlString) else {
+                  let url = URL(string: urlString),
+                  Self.isAllowedDownloadURL(url) else {
                 return nil
             }
             return CandidateAsset(name: name, url: url)
@@ -517,8 +584,56 @@ public final class AppUpdater: ObservableObject {
 
     // MARK: - Bundle Verification & Replacement Helpers
 
+    nonisolated internal static func validateTeamIdentifier(
+        expectedTeamID: String?,
+        foundTeamID: String?,
+        allowAdHoc: Bool
+    ) throws {
+        if let expectedTeamID, !expectedTeamID.isEmpty {
+            guard foundTeamID == expectedTeamID else {
+                throw AppUpdaterError.teamIdentifierMismatch(expected: expectedTeamID, found: foundTeamID)
+            }
+            return
+        }
+        if !allowAdHoc {
+            guard foundTeamID == expectedTeamIdentifier else {
+                throw AppUpdaterError.teamIdentifierMismatch(expected: expectedTeamIdentifier, found: foundTeamID)
+            }
+        }
+    }
+
+    nonisolated internal static func verifyNoEscapingSymlinks(in bundleURL: URL) throws {
+        let rootValues = try? bundleURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard rootValues?.isDirectory == true, rootValues?.isSymbolicLink != true else {
+            throw AppUpdaterError.codeSignatureVerificationFailed("App bundle root must be a non-symlink directory")
+        }
+
+        let canonicalRoot = bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: bundleURL,
+            includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: []
+        ) else {
+            throw AppUpdaterError.codeSignatureVerificationFailed("Unable to inspect extracted app bundle")
+        }
+
+        for case let itemURL as URL in enumerator {
+            let values = try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey])
+            if values?.isSymbolicLink == true {
+                let resolvedPath = itemURL.resolvingSymlinksInPath().standardizedFileURL.path
+                guard resolvedPath == canonicalRoot || resolvedPath.hasPrefix(rootPrefix) else {
+                    throw AppUpdaterError.codeSignatureVerificationFailed("App bundle contains symlink escaping bundle root")
+                }
+            }
+        }
+    }
+
     @Sendable
     nonisolated public static func verifyExtractedAppBundle(at extractedAppURL: URL, currentBundleURL: URL) throws {
+        try verifyNoEscapingSymlinks(in: extractedAppURL)
+
         let infoPlistURL = extractedAppURL.appendingPathComponent("Contents/Info.plist")
         let plist = NSDictionary(contentsOf: infoPlistURL) as? [String: Any]
         let bundleID = plist?["CFBundleIdentifier"] as? String
@@ -537,15 +652,20 @@ public final class AppUpdater: ObservableObject {
             )
         }
 
-        // If the currently running .app has a valid Apple TeamIdentifier, enforce matching TeamIdentifier.
-        if currentBundleURL.pathExtension == "app",
-           let currentTeamID = readCodeSignTeamIdentifier(for: currentBundleURL),
-           !currentTeamID.isEmpty {
-            let newTeamID = readCodeSignTeamIdentifier(for: extractedAppURL)
-            guard newTeamID == currentTeamID else {
-                throw AppUpdaterError.teamIdentifierMismatch(expected: currentTeamID, found: newTeamID)
-            }
-        }
+        let currentTeamID: String? = (currentBundleURL.pathExtension == "app")
+            ? readCodeSignTeamIdentifier(for: currentBundleURL)
+            : nil
+        let newTeamID = readCodeSignTeamIdentifier(for: extractedAppURL)
+        #if DEBUG
+        let allowAdHoc = (currentTeamID == nil)
+        #else
+        let allowAdHoc = false
+        #endif
+        try validateTeamIdentifier(
+            expectedTeamID: currentTeamID,
+            foundTeamID: newTeamID,
+            allowAdHoc: allowAdHoc
+        )
     }
 
     nonisolated public static func readCodeSignTeamIdentifier(for bundleURL: URL) -> String? {
@@ -581,24 +701,34 @@ public final class AppUpdater: ObservableObject {
         }
     }
 
+    nonisolated private static func isValidLocatedAppBundle(_ candidate: URL) -> Bool {
+        guard candidate.lastPathComponent == "kkMic.app" else { return false }
+        let values = try? candidate.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values?.isDirectory == true, values?.isSymbolicLink != true else { return false }
+        let infoPlistURL = candidate.appendingPathComponent("Contents/Info.plist")
+        let plistValues = try? infoPlistURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        return plistValues?.isRegularFile == true && plistValues?.isSymbolicLink != true
+    }
+
     nonisolated internal static func locateAppBundle(in directoryURL: URL) -> URL? {
-        let fm = FileManager.default
         let direct = directoryURL.appendingPathComponent("kkMic.app", isDirectory: true)
-        if fm.fileExists(atPath: direct.appendingPathComponent("Contents/Info.plist").path) {
+        if isValidLocatedAppBundle(direct) {
             return direct
         }
 
-        guard let enumerator = fm.enumerator(
+        guard let topEntries = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
         ) else {
             return nil
         }
-        for case let candidate as URL in enumerator {
-            if candidate.pathExtension == "app",
-               fm.fileExists(atPath: candidate.appendingPathComponent("Contents/Info.plist").path) {
-                return candidate
+        for entry in topEntries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values?.isDirectory == true, values?.isSymbolicLink != true else { continue }
+            let nested = entry.appendingPathComponent("kkMic.app", isDirectory: true)
+            if isValidLocatedAppBundle(nested) {
+                return nested
             }
         }
         return nil
@@ -631,7 +761,7 @@ public final class AppUpdater: ObservableObject {
         let backupApp = DriverInstaller.shellSingleQuoted((stagingRootPath as NSString).appendingPathComponent("previous-kkMic.app"))
         let ownerSpec = "\(getuid()):\(getgid())"
 
-        let adminCommand = "/bin/rm -rf \(target) && /usr/bin/ditto \(staged) \(target) && /usr/sbin/chown -R \(ownerSpec) \(target) && (/usr/bin/xattr -dr com.apple.quarantine \(target) || true)"
+        let adminCommand = "/usr/bin/codesign --verify --deep --strict \(staged) && (if [ -e \(target) ]; then /bin/mv \(target) \(backupApp) && { /usr/bin/ditto \(staged) \(target) && /usr/sbin/chown -R \(ownerSpec) \(target) || { /bin/rm -rf \(target); /bin/mv \(backupApp) \(target); exit 1; }; }; else /usr/bin/ditto \(staged) \(target) && /usr/sbin/chown -R \(ownerSpec) \(target); fi) && (/usr/bin/xattr -dr com.apple.quarantine \(target) || true) && /bin/rm -rf \(backupApp)"
         let escapedAdminCommand = DriverInstaller.appleScriptStringEscaped(adminCommand)
 
         return """
@@ -644,19 +774,32 @@ public final class AppUpdater: ObservableObject {
           fi
           /bin/sleep 0.25
         done
+        /usr/bin/codesign --verify --deep --strict \(staged)
         replaced=0
         if [ -w \(targetDir) ]; then
-          if [ ! -e \(target) ] || /bin/rm -rf \(target) 2>/dev/null || /bin/mv \(target) \(backupApp) 2>/dev/null; then
+          moved_backup=0
+          if [ ! -e \(target) ]; then
+            moved_backup=1
+          elif /bin/mv \(target) \(backupApp) 2>/dev/null; then
+            moved_backup=1
+          fi
+          if [ "$moved_backup" -eq 1 ]; then
             if /usr/bin/ditto \(staged) \(target) 2>/dev/null; then
               /usr/bin/xattr -dr com.apple.quarantine \(target) 2>/dev/null || true
+              /bin/rm -rf \(backupApp) 2>/dev/null || true
               replaced=1
-            elif [ -e \(backupApp) ] && [ ! -e \(target) ]; then
-              /bin/mv \(backupApp) \(target) 2>/dev/null || true
+            else
+              /bin/rm -rf \(target) 2>/dev/null || true
+              if [ -e \(backupApp) ]; then
+                /bin/mv \(backupApp) \(target) 2>/dev/null || true
+              fi
             fi
           fi
         fi
         if [ "$replaced" -ne 1 ]; then
-          /usr/bin/osascript -e "do shell script \\"\(escapedAdminCommand)\\" with administrator privileges"
+          /usr/bin/osascript <<'APPLESCRIPT'
+        do shell script "\(escapedAdminCommand)" with administrator privileges
+        APPLESCRIPT
         fi
         /bin/rm -rf \(stageRoot) 2>/dev/null || true
         /usr/bin/open \(target)
@@ -677,7 +820,7 @@ public final class AppUpdater: ObservableObject {
             stagingRootPath: stageRootURL.path
         )
         try Data(scriptContent.utf8).write(to: scriptURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
@@ -703,6 +846,7 @@ public final class AppUpdater: ObservableObject {
            !short.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return short.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        #if DEBUG
         let plistURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -712,7 +856,8 @@ public final class AppUpdater: ObservableObject {
            let short = dict["CFBundleShortVersionString"] as? String {
             return short.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "1.2.0"
+        #endif
+        return "1.2.1"
     }
 
     @Sendable
@@ -728,55 +873,160 @@ public final class AppUpdater: ObservableObject {
         return data
     }
 
+    private final class ArchiveDownloadDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+        private let destinationURL: URL
+        private let onProgress: @Sendable (Double) -> Void
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<URL, Error>?
+        private var downloadedURL: URL?
+        private var finishError: Error?
+
+        init(destinationURL: URL, onProgress: @escaping @Sendable (Double) -> Void) {
+            self.destinationURL = destinationURL
+            self.onProgress = onProgress
+        }
+
+        func setContinuation(_ cont: CheckedContinuation<URL, Error>) {
+            lock.lock()
+            continuation = cont
+            lock.unlock()
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            if let redirectURL = request.url, AppUpdater.isAllowedDownloadURL(redirectURL) {
+                completionHandler(request)
+            } else {
+                lock.lock()
+                if finishError == nil {
+                    finishError = AppUpdaterError.downloadFailed(
+                        L10n.t("更新重定向地址不受信任", "Untrusted update redirect URL")
+                    )
+                }
+                lock.unlock()
+                completionHandler(nil)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            if totalBytesExpectedToWrite > 0 {
+                onProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didFinishDownloadingTo location: URL
+        ) {
+            guard let http = downloadTask.response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                lock.lock()
+                finishError = AppUpdaterError.downloadFailed(L10n.t("HTTP 状态异常", "Unexpected HTTP status"))
+                lock.unlock()
+                return
+            }
+            do {
+                if FileManager.default.fileExists(atPath: destinationURL.path) {
+                    try FileManager.default.removeItem(at: destinationURL)
+                }
+                try FileManager.default.moveItem(at: location, to: destinationURL)
+                lock.lock()
+                downloadedURL = destinationURL
+                lock.unlock()
+            } catch {
+                try? FileManager.default.removeItem(at: destinationURL)
+                lock.lock()
+                finishError = AppUpdaterError.downloadFailed(error.localizedDescription)
+                lock.unlock()
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            session.finishTasksAndInvalidate()
+            lock.lock()
+            let cont = continuation
+            continuation = nil
+            let resultURL = downloadedURL
+            let recordedError = finishError
+            lock.unlock()
+
+            if let error {
+                try? FileManager.default.removeItem(at: destinationURL)
+                cont?.resume(throwing: recordedError ?? AppUpdaterError.downloadFailed(error.localizedDescription))
+            } else if let recordedError {
+                try? FileManager.default.removeItem(at: destinationURL)
+                cont?.resume(throwing: recordedError)
+            } else if let resultURL {
+                onProgress(1.0)
+                cont?.resume(returning: resultURL)
+            } else {
+                try? FileManager.default.removeItem(at: destinationURL)
+                cont?.resume(throwing: AppUpdaterError.downloadFailed(L10n.t("下载未完成", "Download incomplete")))
+            }
+        }
+    }
+
+    nonisolated internal static func downloadArchive(
+        from url: URL,
+        into directoryURL: URL,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        guard isAllowedDownloadURL(url) else {
+            throw AppUpdaterError.downloadFailed(L10n.t("不受信任的更新下载地址", "Untrusted update download URL"))
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 60
+        request.setValue("kkMic", forHTTPHeaderField: "User-Agent")
+
+        let destURL = directoryURL.appendingPathComponent("kkMic-download-\(UUID().uuidString).zip")
+        let delegate = ArchiveDownloadDelegate(destinationURL: destURL, onProgress: onProgress)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let task = session.downloadTask(with: request)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.setContinuation(continuation)
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+            session.invalidateAndCancel()
+        }
+    }
+
     @Sendable
     nonisolated public static func defaultDownloadArchive(
         from url: URL,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 60
-        request.setValue("kkMic", forHTTPHeaderField: "User-Agent")
-
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw AppUpdaterError.downloadFailed(L10n.t("HTTP 状态异常", "Unexpected HTTP status"))
-        }
-
-        let expectedLength = response.expectedContentLength
-        let destURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kkMic-download-\(UUID().uuidString).zip")
-        FileManager.default.createFile(atPath: destURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: destURL)
-        defer { try? handle.close() }
-
-        var buffer = Data()
-        buffer.reserveCapacity(65_536)
-        var receivedBytes: Int64 = 0
-
-        for try await byte in bytes {
-            buffer.append(byte)
-            if buffer.count >= 65_536 {
-                try handle.write(contentsOf: buffer)
-                receivedBytes += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                if expectedLength > 0 {
-                    onProgress(Double(receivedBytes) / Double(expectedLength))
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
-            receivedBytes += Int64(buffer.count)
-            buffer.removeAll()
-        }
-        onProgress(1.0)
-        return destURL
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return try await downloadArchive(from: url, into: tempDir, onProgress: onProgress)
     }
 
     // MARK: - Alerts
 
     @discardableResult
     public func presentUpdateAlert(for info: ReleaseInfo) -> Bool {
+        guard !isPresentingAlert else { return false }
+        isPresentingAlert = true
+        defer { isPresentingAlert = false }
+
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = L10n.f("发现新版本 kkMic v%@", "Update Available: kkMic v%@", info.version)
@@ -804,6 +1054,10 @@ public final class AppUpdater: ObservableObject {
     }
 
     public func presentUpToDateAlert(version: String) {
+        guard !isPresentingAlert else { return }
+        isPresentingAlert = true
+        defer { isPresentingAlert = false }
+
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = L10n.t("当前已是最新版本", "You're Up to Date")
@@ -826,6 +1080,10 @@ public final class AppUpdater: ObservableObject {
         let stderr: String
     }
 
+    private final class PipeDataBox: @unchecked Sendable {
+        var data = Data()
+    }
+
     nonisolated private static func runProcess(executablePath: String, arguments: [String]) throws -> ProcessOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
@@ -835,13 +1093,29 @@ public final class AppUpdater: ObservableObject {
         process.standardOutput = outPipe
         process.standardError = errPipe
         try process.run()
+
+        let outBox = PipeDataBox()
+        let errBox = PipeDataBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
         process.waitUntilExit()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        try? outPipe.fileHandleForReading.close()
+        try? errPipe.fileHandleForReading.close()
+
         return ProcessOutput(
             exitCode: process.terminationStatus,
-            stdout: String(data: outData, encoding: .utf8) ?? "",
-            stderr: String(data: errData, encoding: .utf8) ?? ""
+            stdout: String(data: outBox.data, encoding: .utf8) ?? "",
+            stderr: String(data: errBox.data, encoding: .utf8) ?? ""
         )
     }
 }

@@ -14,6 +14,8 @@ struct ButtonMappingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     @State private var draft: ButtonMappings
+    @State private var lastSyncedMappings: ButtonMappings
+    @State private var externalMappingsChangedWhileDirty: Bool = false
     @State private var selectedButtonID: String
     @State private var editingGesture: EditingGesture = .singleTap
     @State private var installedAppPresets: [ResolvedAppPreset] = AppPresetCatalog.installedPresets()
@@ -68,6 +70,7 @@ struct ButtonMappingsView: View {
     init(model: AppModel) {
         self.model = model
         self._draft = State(initialValue: model.mappings)
+        self._lastSyncedMappings = State(initialValue: model.mappings)
         self._selectedButtonID = State(initialValue: Self.normalizeButtonID(model.lastPressedButtonID) ?? "07")
     }
 
@@ -105,11 +108,23 @@ struct ButtonMappingsView: View {
             }
             syncUnsavedRegistration()
         }
-        .onChange(of: draft) { _ in
+        .onChange(of: draft) { newDraft in
+            if newDraft == model.mappings {
+                externalMappingsChangedWhileDirty = false
+            }
             syncUnsavedRegistration()
         }
         .onChange(of: model.mappings) { newValue in
-            draft = newValue
+            let wasDirty = (draft != lastSyncedMappings)
+            lastSyncedMappings = newValue
+            if !wasDirty {
+                draft = newValue
+                externalMappingsChangedWhileDirty = false
+            } else if draft != newValue {
+                externalMappingsChangedWhileDirty = true
+            } else {
+                externalMappingsChangedWhileDirty = false
+            }
             syncUnsavedRegistration()
         }
         .onChange(of: model.lastPressedButtonID) { newValue in
@@ -128,6 +143,8 @@ struct ButtonMappingsView: View {
             onSave: { saveMappings() },
             onDiscard: {
                 draft = model.mappings
+                lastSyncedMappings = model.mappings
+                externalMappingsChangedWhileDirty = false
             }
         )
     }
@@ -148,6 +165,14 @@ struct ButtonMappingsView: View {
 
             Spacer(minLength: DS.s12)
 
+            if model.isControlsLocked {
+                StatusPill(
+                    title: L10n.t("收音中不可修改", "Locked while recording"),
+                    tone: .warning,
+                    systemImage: "lock.fill"
+                )
+            }
+
             if draft != model.defaultMappingsForActiveProfile {
                 Button(L10n.t("恢复默认", "Reset Defaults")) {
                     withAnimation(DS.stateAnimation) {
@@ -156,6 +181,7 @@ struct ButtonMappingsView: View {
                 }
                 .controlSize(.small)
                 .fixedSize(horizontal: true, vertical: false)
+                .disabled(model.isControlsLocked)
                 .help(L10n.t("恢复所有按键为默认映射", "Reset all buttons to default mappings"))
             }
         }
@@ -208,7 +234,7 @@ struct ButtonMappingsView: View {
             // Left column (7 × 44pt cards + 6 × 19pt spacing = 422pt)
             VStack(spacing: 19) {
                 ForEach(Self.leftColumnItems) { item in
-                    buttonRowCard(for: item, side: .left)
+                    configurableButtonCard(for: item, side: .left)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .top)
@@ -220,7 +246,7 @@ struct ButtonMappingsView: View {
             // Right column (8 × 44pt cards + 7 × 10pt spacing = 422pt)
             VStack(spacing: 10) {
                 ForEach(Self.rightColumnItems) { item in
-                    buttonRowCard(for: item, side: .right)
+                    configurableButtonCard(for: item, side: .right)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .top)
@@ -273,11 +299,6 @@ struct ButtonMappingsView: View {
     fileprivate enum ColumnSide {
         case left
         case right
-    }
-
-    @ViewBuilder
-    private func buttonRowCard(for item: ButtonMeta, side: ColumnSide) -> some View {
-        configurableButtonCard(for: item, side: side)
     }
 
     private func gestureTabTitle(for gesture: EditingGesture) -> String {
@@ -583,7 +604,8 @@ struct ButtonMappingsView: View {
         }
         .menuStyle(.borderedButton)
         .controlSize(.small)
-        .frame(width: 120, alignment: .trailing)
+        .frame(minWidth: 96, maxWidth: 120, alignment: .trailing)
+        .disabled(model.isControlsLocked)
         .simultaneousGesture(
             TapGesture().onEnded {
                 withAnimation(DS.stateAnimation) {
@@ -602,7 +624,11 @@ struct ButtonMappingsView: View {
             HStack(alignment: .center, spacing: DS.s12) {
                 HStack(spacing: DS.s8) {
                     StatusDot(tone: .warning, size: 7)
-                    Text(L10n.t("有未保存更改", "Unsaved changes"))
+                    Text(
+                        externalMappingsChangedWhileDirty
+                            ? L10n.t("配置已从外部更新，当前保留未保存更改", "Mappings updated externally — keeping unsaved changes")
+                            : L10n.t("有未保存更改", "Unsaved changes")
+                    )
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -613,10 +639,13 @@ struct ButtonMappingsView: View {
                 Button(L10n.t("放弃更改", "Reset")) {
                     withAnimation(DS.stateAnimation) {
                         draft = model.mappings
+                        lastSyncedMappings = model.mappings
+                        externalMappingsChangedWhileDirty = false
                     }
                 }
                 .controlSize(.regular)
                 .fixedSize(horizontal: true, vertical: false)
+                .disabled(model.isControlsLocked)
                 .help(L10n.t("放弃当前未保存的按键修改", "Discard unsaved button changes"))
 
                 Button(L10n.t("保存", "Save")) {
@@ -626,6 +655,7 @@ struct ButtonMappingsView: View {
                 .controlSize(.regular)
                 .fixedSize(horizontal: true, vertical: false)
                 .keyboardShortcut(.defaultAction)
+                .disabled(model.isControlsLocked)
                 .help(L10n.t("保存", "Save"))
             }
             .padding(.horizontal, DS.s24)
@@ -720,7 +750,14 @@ struct ButtonMappingsView: View {
 
     // MARK: - Action Selection & Prompts
 
-    private func resolvedApplication(for action: ButtonAction) -> (displayName: String, icon: NSImage?)? {
+    private struct ResolvedAppInfo {
+        let displayName: String
+        let icon: NSImage?
+    }
+
+    private static var appInfoCache: [String: ResolvedAppInfo] = [:]
+
+    private func resolvedApplication(for action: ButtonAction) -> ResolvedAppInfo? {
         let target = action.target
         let isFocus = target.hasPrefix("openAppFocus:")
         let isOpen = target.hasPrefix("openApp:")
@@ -729,6 +766,11 @@ struct ButtonMappingsView: View {
         let bundleID = String(target.dropFirst(prefix.count))
         guard !bundleID.isEmpty else { return nil }
 
+        if let cached = Self.appInfoCache[bundleID] {
+            return cached
+        }
+
+        let info: ResolvedAppInfo
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
             var name = FileManager.default.displayName(atPath: url.path)
             if name.lowercased().hasSuffix(".app") {
@@ -736,9 +778,12 @@ struct ButtonMappingsView: View {
             }
             let icon = NSWorkspace.shared.icon(forFile: url.path)
             icon.size = NSSize(width: 16, height: 16)
-            return (name.isEmpty ? bundleID : name, icon)
+            info = ResolvedAppInfo(displayName: name.isEmpty ? bundleID : name, icon: icon)
+        } else {
+            info = ResolvedAppInfo(displayName: bundleID, icon: nil)
         }
-        return (bundleID, nil)
+        Self.appInfoCache[bundleID] = info
+        return info
     }
 
     private func urlDisplaySummary(from target: String) -> String {
@@ -839,6 +884,7 @@ struct ButtonMappingsView: View {
     }
 
     private func selectPresetApp(_ preset: ResolvedAppPreset, for id: String) {
+        guard !model.isControlsLocked else { return }
         selectedButtonID = id
         let target = "\(preset.prefersInputFocus ? "openAppFocus:" : "openApp:")\(preset.bundleIdentifier)"
         let replacement = ButtonAction(target: target)
@@ -848,6 +894,7 @@ struct ButtonMappingsView: View {
     }
 
     private func selectMenuOption(choice: String, for id: String) {
+        guard !model.isControlsLocked else { return }
         selectedButtonID = id
         let existing = currentAction(for: id)
 
@@ -906,8 +953,11 @@ struct ButtonMappingsView: View {
 
     @discardableResult
     func saveMappings() -> Bool {
+        guard !model.isControlsLocked else { return false }
         do {
             try model.applyMappings(draft)
+            lastSyncedMappings = draft
+            externalMappingsChangedWhileDirty = false
             model.clearUnsavedChanges(for: .mappings)
             return true
         } catch {
@@ -918,14 +968,14 @@ struct ButtonMappingsView: View {
 
     private func promptShortcut(previous: ButtonAction?) -> ButtonAction? {
         guard model.canCaptureShortcut else {
-            showError(L10n.t("断开遥控器后可录制快捷键", "Disconnect the remote before recording a shortcut"))
+            showError(L10n.t("收音中，无法录制快捷键", "Cannot record shortcut while recording"))
             return nil
         }
         let definition = previous.flatMap { action -> ShortcutDefinition? in
             if let decoded = ShortcutDefinition(encoded: action.target) { return decoded }
             return ShortcutDefinition(keyName: action.target)
         }
-        guard let value = ShortcutPicker.prompt(previous: definition, globalWake: false) else { return nil }
+        guard let value = model.promptShortcut(previous: definition, globalWake: false) else { return nil }
         return ButtonAction(target: value.encoded)
     }
 

@@ -278,7 +278,7 @@ static inline KKGoogleModelFamily KKGoogleMatchModelFamilyByName(const char *nam
     if (strstr(norm, "g20s") != NULL) {
         return KKGoogleModelFamilyAndroidTVG20S;
     }
-    if (KKGoogleNormalizedContainsToken(norm, "ur02") || strstr(norm, "ur02") != NULL) {
+    if (strstr(norm, "ur02") != NULL) {
         return KKGoogleModelFamilyAndroidTVUR02;
     }
 

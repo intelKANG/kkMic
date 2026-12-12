@@ -197,9 +197,17 @@ struct ButtonMappingStore {
     }
 }
 
-enum MappingError: LocalizedError {
+enum MappingError: LocalizedError, Equatable {
     case invalid
-    var errorDescription: String? { L10n.t("按键设置无效", "Invalid button mapping") }
+    case recordingInProgress
+    var errorDescription: String? {
+        switch self {
+        case .invalid:
+            return L10n.t("按键设置无效", "Invalid button mapping")
+        case .recordingInProgress:
+            return L10n.t("收音中，无法修改按键设置", "Cannot edit button mappings while recording")
+        }
+    }
 }
 
 struct ActionOption {
@@ -350,6 +358,14 @@ enum ActionCatalog {
         let order = modifiers.filter { requested.contains($0) }
         return ShortcutDefinition(keyName: key, modifiers: order)?.encoded
     }
+    private static let blockedURLSchemes: Set<String> = [
+        "file", "smb", "afp", "nfs", "vnc", "ssh",
+        "applescript", "javascript", "data"
+    ]
+    private static let blockedFileExtensions: Set<String> = [
+        "command", "tool", "terminal", "workflow"
+    ]
+
     static func isValid(_ action: ButtonAction) -> Bool {
         let target = action.target
         if fixed.contains(where: { $0.target == target }) { return action.text == nil }
@@ -377,7 +393,8 @@ enum ActionCatalog {
                   rawURL.unicodeScalars.allSatisfy({ !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0) }),
                   let url = URL(string: rawURL),
                   let scheme = url.scheme,
-                  !scheme.isEmpty else {
+                  !scheme.isEmpty,
+                  !blockedURLSchemes.contains(scheme.lowercased()) else {
                 return false
             }
             let schemeScalars = Array(scheme.unicodeScalars)
@@ -391,7 +408,24 @@ enum ActionCatalog {
         }
         if target.hasPrefix("openFile:") {
             let path = String(target.dropFirst("openFile:".count))
-            return path.hasPrefix("/") && !path.contains("\n") && path.utf8.count <= 4096 && action.text == nil
+            guard action.text == nil,
+                  path.hasPrefix("/"),
+                  path.utf8.count <= 4096,
+                  !path.contains("\n"),
+                  !path.contains("\r"),
+                  !path.contains("\0") else {
+                return false
+            }
+            let segments = path.split(separator: "/")
+            guard !segments.contains("..") else {
+                return false
+            }
+            let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let ext = (trimmed as NSString).pathExtension.lowercased()
+            guard !blockedFileExtensions.contains(ext) else {
+                return false
+            }
+            return true
         }
         // Preserve the target in persisted configurations, but do not execute
         // until the safety-checked SnapNote flow has been migrated.

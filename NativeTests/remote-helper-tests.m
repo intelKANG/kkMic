@@ -99,6 +99,7 @@ static RemoteHelper *MakeTestHelper(NSMutableArray<NSDictionary *> **outEvents,
 @property(nonatomic, copy) NSArray *services;
 @property(nonatomic, copy) NSArray<CBUUID *> *lastDiscoveredServiceUUIDs;
 @property(nonatomic, strong) NSMutableArray *readCharacteristicRequests;
+@property(nonatomic, strong) NSMutableArray<NSData *> *writtenValues;
 @property(nonatomic, assign) NSUInteger discoverServicesCount;
 @property(nonatomic, assign) NSUInteger discoverCharacteristicsCount;
 + (instancetype)peripheralWithName:(NSString *)name state:(CBPeripheralState)state;
@@ -114,6 +115,7 @@ static RemoteHelper *MakeTestHelper(NSMutableArray<NSDictionary *> **outEvents,
     peripheral.identifier = [NSUUID UUID];
     peripheral.state = state;
     peripheral.readCharacteristicRequests = [NSMutableArray array];
+    peripheral.writtenValues = [NSMutableArray array];
     return peripheral;
 }
 
@@ -131,9 +133,9 @@ static RemoteHelper *MakeTestHelper(NSMutableArray<NSDictionary *> **outEvents,
 }
 
 - (void)writeValue:(NSData *)data forCharacteristic:(CBCharacteristic *)characteristic type:(CBCharacteristicWriteType)type {
-    (void)data;
     (void)characteristic;
     (void)type;
+    if (data) [self.writtenValues addObject:[data copy]];
 }
 @end
 
@@ -2312,14 +2314,28 @@ static void TestOpenAppFocusAcceptsAnyBundleIDAndExpandedActions(void) {
         assert(postedKeys.count == 2);
         assert([postedKeys[0][@"keyCode"] unsignedShortValue] == 0x75);
 
-        // typeTextOnly types without Return (0x24) and emits action_done.
+        // typeTextOnly types without Return (0x24) and emits action_done asynchronously (no main-thread usleep).
         [postedKeys removeAllObjects];
         [events removeAllObjects];
         [helper handleCommand:@{@"type": @"post_key", @"target": @"typeTextOnly", @"text": @"ok"}];
+        SpinRunLoop(0.03);
         assert(CountEventsOfType(events, @"action_done") == 1);
         for (NSDictionary *entry in postedKeys) {
             assert([entry[@"keyCode"] unsignedShortValue] != 0x24);
         }
+
+        // typeTextAndEnter types and presses Return (0x24) asynchronously via dispatch_after.
+        [postedKeys removeAllObjects];
+        [events removeAllObjects];
+        [helper handleCommand:@{@"type": @"post_key", @"target": @"typeTextAndEnter", @"text": @"a"}];
+        assert(CountEventsOfType(events, @"action_done") == 0);
+        SpinRunLoop(0.08);
+        assert(CountEventsOfType(events, @"action_done") == 1);
+        BOOL sawReturn = NO;
+        for (NSDictionary *entry in postedKeys) {
+            if ([entry[@"keyCode"] unsignedShortValue] == 0x24) sawReturn = YES;
+        }
+        assert(sawReturn == YES);
 
         // typeTextOnly rejects control/newline chars.
         [events removeAllObjects];
@@ -2342,6 +2358,332 @@ static void TestOpenAppFocusAcceptsAnyBundleIDAndExpandedActions(void) {
         assert([postedKeys[0][@"keyCode"] unsignedShortValue] == 0x7C);
         assert([postedKeys[0][@"down"] boolValue] == NO);
     }
+}
+
+static KKRemotePeripheralContext *AttachReadyFakeRemote(
+    RemoteHelper *helper,
+    NSString *name,
+    FakeCBPeripheral **outPeripheral
+) {
+    FakeCBPeripheral *peripheral = [FakeCBPeripheral peripheralWithName:name state:CBPeripheralStateConnected];
+    FakeCBCharacteristic *cmdChar = [FakeCBCharacteristic characteristicWithUUIDString:ATVVCommandUUID value:nil];
+    cmdChar.properties = CBCharacteristicPropertyWriteWithoutResponse;
+    NSString *uuidKey = NormalizedUUIDString(peripheral.identifier.UUIDString);
+    KKRemotePeripheralContext *ctx = [helper ensureContextForUUID:uuidKey];
+    ctx.peripheral = (CBPeripheral *)peripheral;
+    ctx.commandCharacteristic = (CBCharacteristic *)cmdChar;
+    ctx.capsVersion = KK_ATVV_VERSION_1_0;
+    ctx.codec = KK_ATVV_CODEC_ADPCM_16K;
+    ctx.frameSize = 134;
+    if (outPeripheral) *outPeripheral = peripheral;
+    return ctx;
+}
+
+static void TestMultiRemoteProbeFailDisconnectAndRemappedIsolation(void) {
+    // 1. Probe timeout bound to Remote A closes ONLY Remote A even after Remote B becomes active.
+    {
+        FakeCBCentralManager *central = nil;
+        NSMutableArray<NSDictionary *> *events = nil;
+        NSString *suiteName = nil;
+        RemoteHelper *helper = MakeBLETestHelper(&central, &events, &suiteName);
+        helper.captureProbeTimeoutSeconds = 0.030;
+
+        FakeCBPeripheral *remoteA = nil;
+        FakeCBPeripheral *remoteB = nil;
+        KKRemotePeripheralContext *ctxA = AttachReadyFakeRemote(helper, @"Remote A", &remoteA);
+        KKRemotePeripheralContext *ctxB = AttachReadyFakeRemote(helper, @"Remote B", &remoteB);
+        [helper activateContext:ctxA];
+
+        const uint8_t voiceStartA[] = {0x04, 0x03, 0x02, 0x05};
+        [helper handleControl:BytesData(voiceStartA, sizeof(voiceStartA)) forContext:ctxA];
+        assert(ctxA.isStreaming == YES);
+        assert([helper.probePeripheralUUID isEqualToString:ctxA.uuidKey]);
+
+        // Remote B becomes active before Remote A's probe expires.
+        [helper activateContext:ctxB];
+        assert([helper.activePeripheralUUID isEqualToString:ctxB.uuidKey]);
+        [remoteA.writtenValues removeAllObjects];
+        [remoteB.writtenValues removeAllObjects];
+
+        SpinRunLoop(0.060);
+
+        assert(CountCommandsStartingWith(remoteA.writtenValues, 0x0D) == 1);
+        assert(CountCommandsStartingWith(remoteB.writtenValues, 0x0D) == 0);
+        assert(ctxA.isStreaming == NO);
+        assert([helper.activePeripheralUUID isEqualToString:ctxB.uuidKey]);
+        assert(CountEventsOfType(events, @"capture_probe_timeout") == 1);
+        assert([LastEventOfType(events, @"capture_probe_timeout")[@"peripheralUuid"] isEqualToString:ctxA.uuidKey]);
+
+        CleanupBLETestHelper(helper, suiteName);
+    }
+
+    // 2. Disconnecting Remote A cancels its pending probe and never copies pre-reset self ATVV state back into wiped ctxA.
+    {
+        FakeCBCentralManager *central = nil;
+        NSMutableArray<NSDictionary *> *events = nil;
+        NSString *suiteName = nil;
+        RemoteHelper *helper = MakeBLETestHelper(&central, &events, &suiteName);
+        helper.captureProbeTimeoutSeconds = 0.030;
+
+        FakeCBPeripheral *remoteA = nil;
+        FakeCBPeripheral *remoteB = nil;
+        KKRemotePeripheralContext *ctxA = AttachReadyFakeRemote(helper, @"Remote A", &remoteA);
+        KKRemotePeripheralContext *ctxB = AttachReadyFakeRemote(helper, @"Remote B", &remoteB);
+        // Simulate HID device keeping ctxA in remoteContextsByUUID after BLE disconnect.
+        [ctxA.hidDeviceKeys addObject:[NSValue valueWithPointer:(void *)0xCAFE01]];
+        ctxA.hadHIDDevice = YES;
+
+        [helper activateContext:ctxA];
+        const uint8_t voiceStartA[] = {0x04, 0x03, 0x02, 0x06};
+        [helper handleControl:BytesData(voiceStartA, sizeof(voiceStartA)) forContext:ctxA];
+        assert(helper.isStreaming == YES);
+        assert(helper.capsVersion == KK_ATVV_VERSION_1_0);
+
+        // Disconnect Remote A while it is active -> promotes Remote B without copying old self ATVV back into ctxA.
+        remoteA.state = CBPeripheralStateDisconnected;
+        [helper centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)remoteA error:nil];
+
+        assert([helper.activePeripheralUUID isEqualToString:ctxB.uuidKey]);
+        assert(ctxA.capsVersion == 0);
+        assert(ctxA.isStreaming == NO);
+        assert(ctxA.codec == 0);
+        assert(helper.probePeripheralUUID == nil);
+
+        SpinRunLoop(0.060);
+        assert(CountEventsOfType(events, @"capture_probe_timeout") == 0);
+        assert(CountEventsOfType(events, @"mic_open_error") == 0);
+
+        CleanupBLETestHelper(helper, suiteName);
+    }
+
+    // 3. ensure_capture switching from Remote A to Remote B closes Remote A first, and failActiveCaptureWithCode: clears capturingPeripheralUUID & syncs active ctx.
+    {
+        FakeCBCentralManager *central = nil;
+        NSMutableArray<NSDictionary *> *events = nil;
+        NSString *suiteName = nil;
+        RemoteHelper *helper = MakeBLETestHelper(&central, &events, &suiteName);
+
+        FakeCBPeripheral *remoteA = nil;
+        FakeCBPeripheral *remoteB = nil;
+        KKRemotePeripheralContext *ctxA = AttachReadyFakeRemote(helper, @"Remote A", &remoteA);
+        KKRemotePeripheralContext *ctxB = AttachReadyFakeRemote(helper, @"Remote B", &remoteB);
+
+        [helper handleCommand:@{@"type": @"ensure_capture", @"peripheralUuid": ctxA.uuidKey}];
+        assert([helper.capturingPeripheralUUID isEqualToString:ctxA.uuidKey]);
+        helper.isStreaming = YES;
+        ctxA.streamID = 0x09;
+        helper.streamID = 0x09;
+        [remoteA.writtenValues removeAllObjects];
+        [remoteB.writtenValues removeAllObjects];
+
+        // Switch capture directly to Remote B while keepCaptureOpen == YES.
+        [helper handleCommand:@{@"type": @"ensure_capture", @"peripheralUuid": ctxB.uuidKey}];
+        assert(CountCommandsStartingWith(remoteA.writtenValues, 0x0D) == 1);
+        assert(ctxA.isStreaming == NO);
+        assert([helper.capturingPeripheralUUID isEqualToString:ctxB.uuidKey]);
+        assert([helper.activePeripheralUUID isEqualToString:ctxB.uuidKey]);
+
+        // failActiveCaptureWithCode: clears capturingPeripheralUUID and syncs active ctxB.
+        helper.isStreaming = YES;
+        ctxB.isStreaming = YES;
+        [helper failActiveCaptureWithCode:42 message:@"failed"];
+        assert(helper.capturingPeripheralUUID == nil);
+        assert(helper.keepCaptureOpen == NO);
+        assert(helper.isStreaming == NO);
+        assert(ctxB.isStreaming == NO);
+        assert(CountEventsOfType(events, @"mic_open_error") == 1);
+
+        CleanupBLETestHelper(helper, suiteName);
+    }
+
+    // 4. activateContext: on already-active ctx keeps live self ATVV state, remappedATVVVoiceDown stays per-ctx,
+    //    and releasePeripheralForSystemPairingIfNeeded preserves BLE-only remotes.
+    {
+        FakeCBCentralManager *central = nil;
+        NSMutableArray<NSDictionary *> *events = nil;
+        NSString *suiteName = nil;
+        RemoteHelper *helper = MakeBLETestHelper(&central, &events, &suiteName);
+
+        FakeCBPeripheral *remoteA = nil;
+        FakeCBPeripheral *remoteB = nil;
+        KKRemotePeripheralContext *ctxA = AttachReadyFakeRemote(helper, @"Remote A", &remoteA);
+        KKRemotePeripheralContext *ctxB = AttachReadyFakeRemote(helper, @"Remote B", &remoteB);
+        ctxA.hadHIDDevice = YES;
+        ctxB.hadHIDDevice = NO; // BLE-only remote
+
+        [helper activateContext:ctxA];
+        helper.isStreaming = YES;
+        helper.audioFrameCount = 17;
+        ctxA.isStreaming = NO;
+        ctxA.audioFrameCount = 0;
+
+        // Re-activating same context must keep live self state and sync self -> ctxA.
+        [helper activateContext:ctxA];
+        assert(helper.isStreaming == YES);
+        assert(helper.audioFrameCount == 17);
+        assert(ctxA.isStreaming == YES);
+        assert(ctxA.audioFrameCount == 17);
+        helper.isStreaming = NO;
+        ctxA.isStreaming = NO;
+
+        // Remapped voice key stays exclusively on ctxA across context switches.
+        [helper handleCommand:@{@"type": @"set_voice_key_enabled", @"enabled": @NO}];
+        const uint8_t voiceDown[] = {0x04, 0x03, 0x02, 0x05};
+        [helper handleControl:BytesData(voiceDown, sizeof(voiceDown)) forContext:ctxA];
+        assert(ctxA.remappedATVVVoiceDown == YES);
+        assert(ctxB.remappedATVVVoiceDown == NO);
+
+        [helper activateContext:ctxB];
+        assert(ctxA.remappedATVVVoiceDown == YES);
+        assert(ctxB.remappedATVVVoiceDown == NO);
+
+        const uint8_t voiceUp[] = {0x00, 0x02};
+        [helper handleControl:BytesData(voiceUp, sizeof(voiceUp)) forContext:ctxA];
+        assert(ctxA.remappedATVVVoiceDown == NO);
+        assert(CountEventsOfType(events, @"button_up") == 1);
+
+        // releasePeripheralForSystemPairingIfNeeded only disconnects HID-backed ctxA, NOT BLE-only ctxB.
+        [central.cancelRequests removeAllObjects];
+        [helper activateContext:ctxA];
+        [helper releasePeripheralForSystemPairingIfNeeded];
+        assert([central.cancelRequests containsObject:remoteA]);
+        assert(![central.cancelRequests containsObject:remoteB]);
+        assert(helper.remoteContextsByUUID[ctxA.uuidKey] == nil);
+        assert(helper.remoteContextsByUUID[ctxB.uuidKey] == ctxB);
+        assert([helper.activePeripheralUUID isEqualToString:ctxB.uuidKey]);
+
+        CleanupBLETestHelper(helper, suiteName);
+    }
+}
+
+static void TestSecurityOpenURLAndOpenFileRejection(void) {
+    NSMutableArray<NSDictionary *> *events = nil;
+    RemoteHelper *helper = MakeTestHelper(&events, nil);
+
+    NSArray<NSString *> *blockedURLs = @[
+        @"openURL:file:///etc/passwd",
+        @"openURL:FILE:///Applications/Calculator.app",
+        @"openURL:javascript:alert(1)",
+        @"openURL:data:text/html,<h1>x</h1>",
+        @"openURL:smb://server/share",
+        @"openURL:afp://server/share",
+        @"openURL:nfs://server/share",
+        @"openURL:vnc://localhost:5900",
+        @"openURL:ssh://user@localhost"
+    ];
+    for (NSString *target in blockedURLs) {
+        [events removeAllObjects];
+        [helper postTarget:target];
+        assert(CountEventsOfType(events, @"action_error") == 1);
+        assert(CountEventsOfType(events, @"action_done") == 0);
+    }
+
+    // openFile: rejects control characters (\r, \0) and executable script extensions.
+    NSArray<NSString *> *blockedFiles = @[
+        @"openFile:/tmp/bad\rname.txt",
+        [@"openFile:/tmp/bad" stringByAppendingString:@"\0name.txt"],
+        @"openFile:/tmp/evil.command",
+        @"openFile:/tmp/evil.tool",
+        @"openFile:/tmp/evil.terminal",
+        @"openFile:/tmp/evil.workflow"
+    ];
+    for (NSString *target in blockedFiles) {
+        [events removeAllObjects];
+        [helper postTarget:target];
+        assert(CountEventsOfType(events, @"action_error") == 1);
+        assert(CountEventsOfType(events, @"action_done") == 0);
+    }
+
+    // Symlink to a .command file must also be rejected after resolving symlinks.
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"kkmic-sec-test-%@", [NSUUID UUID].UUIDString]];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    assert([fm createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *scriptPath = [tmpDir stringByAppendingPathComponent:@"run.command"];
+    NSString *symlinkPath = [tmpDir stringByAppendingPathComponent:@"innocent.txt"];
+    assert([@"#!/bin/sh\necho hi\n" writeToFile:scriptPath atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    assert([fm createSymbolicLinkAtPath:symlinkPath withDestinationPath:scriptPath error:nil]);
+
+    [events removeAllObjects];
+    [helper postTarget:[@"openFile:" stringByAppendingString:symlinkPath]];
+    assert(CountEventsOfType(events, @"action_error") == 1);
+    assert(CountEventsOfType(events, @"action_done") == 0);
+
+    [fm removeItemAtPath:tmpDir error:nil];
+    [helper shutdown];
+}
+
+static void TestMalformedJSONCommandsAndShortcutSafety(void) {
+    NSMutableArray<NSDictionary *> *events = nil;
+    RemoteHelper *helper = MakeTestHelper(&events, nil);
+    NSMutableArray<NSDictionary *> *postedKeys = [NSMutableArray array];
+    helper.onPostKeyCode = ^(uint16_t keyCode, BOOL down, CGEventFlags flags) {
+        [postedKeys addObject:@{@"keyCode": @(keyCode), @"down": @(down), @"flags": @(flags)}];
+    };
+
+    // Malformed / non-string type or non-dict commands must never throw.
+    [helper handleCommand:(NSDictionary *)@"not-a-dict"];
+    [helper handleCommand:@{@"type": @123}];
+    [helper handleCommand:@{@"type": [NSNull null]}];
+    [helper handleCommand:@{@"type": @[@"configure"]}];
+
+    // Malformed configure fields.
+    [helper handleCommand:@{
+        @"type": @"configure",
+        @"config": @{
+            @"hidSource": @99,
+            @"keyboardTrigger": @{
+                @"enabled": @"yes",
+                @"key": @123,
+                @"modifiers": @"command",
+                @"passThrough": @YES,
+                @"captureCancelOnly": [NSNull null]
+            }
+        }
+    }];
+    assert(CountEventsOfType(events, @"keyboard_trigger_error") == 1);
+
+    // Malformed set_voice_key_enabled & set_escape_cancel.
+    [helper handleCommand:@{
+        @"type": @"set_voice_key_enabled",
+        @"enabled": [NSNull null],
+        @"standardEnabled": @"no",
+        @"jieli011bEnabled": @[@NO]
+    }];
+    assert(helper.voiceKeyCaptureEnabled == YES);
+    assert(helper.hasPerProfileVoiceKeyGate == NO);
+
+    [helper handleCommand:@{
+        @"type": @"set_escape_cancel",
+        @"enabled": @"true",
+        @"heldModifierKey": @999
+    }];
+    assert(helper.escapeCancelActive == NO);
+
+    // Malformed post_key: non-number keyCode, negative keyCode, >127 keyCode, non-string target.
+    [postedKeys removeAllObjects];
+    [helper handleCommand:@{@"type": @"post_key", @"target": @42}];
+    [helper handleCommand:@{@"type": @"post_key", @"keyCode": @"36"}];
+    [helper handleCommand:@{@"type": @"post_key", @"keyCode": @(-1)}];
+    [helper handleCommand:@{@"type": @"post_key", @"keyCode": @128}];
+    [helper handleCommand:@{@"type": @"post_key", @"keyCode": @65535}];
+    assert(postedKeys.count == 0);
+
+    // Valid keyCode 0..127 with mixed-type modifiers filters non-strings safely.
+    [helper handleCommand:@{@"type": @"post_key", @"keyCode": @0x24, @"modifiers": @[@123, @"cmd", [NSNull null]]}];
+    assert(postedKeys.count == 2);
+    assert([postedKeys[0][@"keyCode"] unsignedShortValue] == 0x24);
+    assert(([postedKeys[0][@"flags"] unsignedLongLongValue] & kCGEventFlagMaskCommand) != 0);
+
+    // postSnapNoteGlobalNewNoteShortcut: rejects unknown key without posting dangling modifiers.
+    [postedKeys removeAllObjects];
+    [helper postSnapNoteGlobalNewNoteShortcut:@"shortcut:cmd+alt:UNKNOWN_KEY"];
+    assert(postedKeys.count == 0);
+
+    // postUnicodeChunk: rejects >16 UTF-16 code units cleanly.
+    assert([helper postUnicodeChunk:@"0123456789abcdefX"] == NO);
+
+    [helper shutdown];
 }
 
 int main(void) {
@@ -2372,7 +2714,10 @@ int main(void) {
         TestEscapeCancelHeldModifierSafetyInterrupter();
         TestRemappedVoiceKeyGateAndATVVButtonEvents();
         TestOpenAppFocusAcceptsAnyBundleIDAndExpandedActions();
-        puts("PASS: helper settle reopen, watchdog retries, timer invalidation, 0x08->0x04 press, cold-start HID wake, unlocked ATVV BLE matching, exclusions, DIS metadata IPC, App Switcher Escape release, HID seize fallback, Variant A/B/3B HID decoding, 8k/16k CAPS, adaptive zero-delay Variant B voice flow, 0x011B delayed short-tap, hold-to-talk release, cold MIC_OPEN fast-fail, held-modifier safety interrupter, silent cutoff recovery, composite HID removal, remapped voice key gate, and AX openAppFocus/expanded actions");
+        TestMultiRemoteProbeFailDisconnectAndRemappedIsolation();
+        TestSecurityOpenURLAndOpenFileRejection();
+        TestMalformedJSONCommandsAndShortcutSafety();
+        puts("PASS: helper settle reopen, watchdog retries, timer invalidation, 0x08->0x04 press, cold-start HID wake, unlocked ATVV BLE matching, exclusions, DIS metadata IPC, App Switcher Escape release, HID seize fallback, Variant A/B/3B HID decoding, 8k/16k CAPS, adaptive zero-delay Variant B voice flow, 0x011B delayed short-tap, hold-to-talk release, cold MIC_OPEN fast-fail, held-modifier safety interrupter, silent cutoff recovery, composite HID removal, remapped voice key gate, AX openAppFocus/expanded actions, multi-remote isolation, openURL/openFile security, and malformed JSON safety");
     }
     return 0;
 }

@@ -62,6 +62,7 @@ struct AboutView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .fixedSize()
+                        .disabled(model.isControlsLocked)
                     } else {
                         Button(L10n.t("检查更新", "Check for Updates")) {
                             model.updater.checkForUpdates(userInitiated: true, showUpToDateAlert: true)
@@ -166,6 +167,8 @@ struct AboutView: View {
 struct AppLogoImage: View {
     var size: CGFloat = 36
 
+    private static let cachedLogo: NSImage? = loadLogo()
+
     private static func loadLogo() -> NSImage? {
         if let resourceURL = Bundle.main.resourceURL {
             let bundled = resourceURL.appendingPathComponent("kkMic-logo.png")
@@ -173,6 +176,7 @@ struct AppLogoImage: View {
                 return img
             }
         }
+        #if DEBUG
         let repoAsset = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -182,6 +186,7 @@ struct AppLogoImage: View {
         if let img = NSImage(contentsOf: repoAsset) {
             return img
         }
+        #endif
         return nil
     }
 
@@ -203,7 +208,7 @@ struct AppLogoImage: View {
                         .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                 )
 
-            if let image = Self.loadLogo() {
+            if let image = Self.cachedLogo {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)

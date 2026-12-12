@@ -86,9 +86,6 @@ public enum SystemShortcutSender {
             events[index].post(tap: .cghidEventTap)
         }
     }
-    public static func isOwnEvent(_ event: CGEvent) -> Bool {
-        event.getIntegerValueField(.eventSourceUserData) == syntheticMarker
-    }
 }
 
 /// Holds a system shortcut down until explicitly released or deallocated.
@@ -180,20 +177,30 @@ public final class HeldSystemShortcut {
                 currentModifierFlags.insert(flag)
             }
         }
+        var remaining: [HeldEntry] = []
         while let entry = heldStack.popLast() {
             if let flag = entry.modifierFlag {
                 currentModifierFlags.remove(flag)
             }
-            postReleaseWithSingleRetry(keyCode: entry.keyCode, flags: currentModifierFlags)
+            if !postReleaseWithSingleRetry(keyCode: entry.keyCode, flags: currentModifierFlags) {
+                remaining.append(entry)
+            }
         }
+        heldStack = remaining.reversed()
         activeShortcut = nil
     }
 
-    private func postReleaseWithSingleRetry(keyCode: CGKeyCode, flags: CGEventFlags) {
+    private func postReleaseWithSingleRetry(keyCode: CGKeyCode, flags: CGEventFlags) -> Bool {
         do {
             try poster(keyCode, false, flags)
+            return true
         } catch {
-            try? poster(keyCode, false, flags)
+            do {
+                try poster(keyCode, false, flags)
+                return true
+            } catch {
+                return false
+            }
         }
     }
 }

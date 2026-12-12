@@ -238,6 +238,9 @@ public struct DriverInstaller: Sendable {
 
     internal static func appleScriptStringEscaped(_ value: String) -> String {
         value
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\0", with: "")
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
     }
@@ -327,6 +330,7 @@ public struct DriverInstaller: Sendable {
             }
         }
 
+        #if DEBUG
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -342,6 +346,7 @@ public struct DriverInstaller: Sendable {
                 return candidate
             }
         }
+        #endif
         return nil
     }
 
@@ -362,18 +367,59 @@ public struct DriverInstaller: Sendable {
         return formatter.string(from: Date())
     }
 
+    private final class PipeDataBox: @unchecked Sendable {
+        var data = Data()
+    }
+
     private static func copyBundleWithDitto(from sourceURL: URL, to destinationURL: URL) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = [sourceURL.path, destinationURL.path]
         let stderrPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = stderrPipe
         try process.run()
+        let errBox = PipeDataBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
         process.waitUntilExit()
+        group.wait()
+        try? stderrPipe.fileHandleForReading.close()
         guard process.terminationStatus == 0 else {
-            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            let errText = String(data: errData, encoding: .utf8) ?? "ditto exit \(process.terminationStatus)"
+            let errText = String(data: errBox.data, encoding: .utf8) ?? "ditto exit \(process.terminationStatus)"
             throw DriverInstallerError.executionFailed(errText)
+        }
+    }
+
+    private static func runOsascriptSynchronously(_ scriptSource: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", scriptSource]
+        let stderrPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrPipe
+        try process.run()
+        let errBox = PipeDataBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        process.waitUntilExit()
+        group.wait()
+        try? stderrPipe.fileHandleForReading.close()
+        guard process.terminationStatus == 0 else {
+            let errText = (String(data: errBox.data, encoding: .utf8) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if errText.contains("-128") || errText.localizedCaseInsensitiveContains("cancel") || errText.contains("取消") {
+                throw DriverInstallerError.userCancelled
+            }
+            throw DriverInstallerError.executionFailed(errText.isEmpty ? "osascript exit \(process.terminationStatus)" : errText)
         }
     }
 
@@ -401,22 +447,7 @@ public struct DriverInstaller: Sendable {
                 }
             }
 
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", scriptSource]
-            let stderrPipe = Pipe()
-            process.standardError = stderrPipe
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                let errText = (String(data: errData, encoding: .utf8) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if errText.contains("-128") || errText.localizedCaseInsensitiveContains("cancel") || errText.contains("取消") {
-                    throw DriverInstallerError.userCancelled
-                }
-                throw DriverInstallerError.executionFailed(errText.isEmpty ? "osascript exit \(process.terminationStatus)" : errText)
-            }
+            try runOsascriptSynchronously(scriptSource)
         }.value
     }
 }

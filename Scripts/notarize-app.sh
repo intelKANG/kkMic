@@ -65,7 +65,7 @@ else
   exit 1
 fi
 
-CODESIGN_IDENTITY="$dev_id" CODESIGN_TIMESTAMP=1 "$root/Scripts/build-app.sh"
+ALLOW_MISSING_DRIVER=0 CODESIGN_IDENTITY="$dev_id" CODESIGN_TIMESTAMP=1 "$root/Scripts/build-app.sh"
 
 app="$root/dist/kkMic.app"
 zip_path="$root/dist/kkMic.app.zip"

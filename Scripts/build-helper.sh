@@ -25,18 +25,22 @@ resolve_codesign_identity() {
 /bin/rm -rf "$helper"
 mkdir -p "$contents/MacOS"
 cp "$root/Native/Helper/Info.plist" "$contents/Info.plist"
-clang -O2 -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 \
+clang -O2 -fobjc-arc -arch arm64 -mmacosx-version-min=13.0 \
   -framework Foundation -framework AppKit -framework CoreBluetooth \
   -framework CoreGraphics -framework IOKit -framework Carbon -framework ApplicationServices \
   "$root/Native/Helper/ChromecastVoiceRemoteHelper.m" \
   -o "$contents/MacOS/kkMicRemoteHelper"
 
 sign_identity="$(resolve_codesign_identity)"
+ts_flag="--timestamp=none"
+if [[ "${CODESIGN_TIMESTAMP:-0}" == "1" ]]; then
+  ts_flag="--timestamp"
+fi
 helper_entitlements="$root/Native/Helper/kkMicRemoteHelper.entitlements"
 if [[ "$sign_identity" == "-" ]]; then
   codesign --force --sign - --timestamp=none --entitlements "$helper_entitlements" --requirements '=designated => identifier "local.kkvoice.remote-helper"' "$helper"
 else
-  codesign --force --options runtime --timestamp=none --entitlements "$helper_entitlements" --sign "$sign_identity" "$helper"
+  codesign --force --options runtime "$ts_flag" --entitlements "$helper_entitlements" --sign "$sign_identity" "$helper"
 fi
 codesign --verify --strict "$helper"
 print "Built helper: $helper (signed with $sign_identity)"

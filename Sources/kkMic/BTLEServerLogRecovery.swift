@@ -847,11 +847,29 @@ public final class BTLEServerLogRecovery {
     public static let defaultForceKillDelaySeconds: TimeInterval = 0.150
     public static let defaultUnattributedRedactedThrottleSeconds: TimeInterval = 10.0
 
-    public var onButtonEvent: ((BTLERecoveredButtonEvent) -> Void)?
-    public var onRedactedObserved: ((Bool) -> Void)?
-    public var onStateChange: ((BTLERecoveryState) -> Void)?
+    private var _onButtonEvent: ((BTLERecoveredButtonEvent) -> Void)?
+    private var _onRedactedObserved: ((Bool) -> Void)?
+    private var _onStateChange: ((BTLERecoveryState) -> Void)?
+
+    public var onButtonEvent: ((BTLERecoveredButtonEvent) -> Void)? {
+        get { queue.sync { _onButtonEvent } }
+        set { queue.sync { _onButtonEvent = newValue } }
+    }
+
+    public var onRedactedObserved: ((Bool) -> Void)? {
+        get { queue.sync { _onRedactedObserved } }
+        set { queue.sync { _onRedactedObserved = newValue } }
+    }
+
+    public var onStateChange: ((BTLERecoveryState) -> Void)? {
+        get { queue.sync { _onStateChange } }
+        set { queue.sync { _onStateChange = newValue } }
+    }
 
     private let queue = DispatchQueue(label: "local.kkvoice.btle-log-recovery")
+    private let epochLock = NSLock()
+    private var latestStopEpoch: UInt64 = 0
+    private var activeStopEpoch: UInt64 = 0
     private let callbackQueue: DispatchQueue
     private let executableURL: URL
     private let argumentsBuilder: (String) -> [String]
@@ -873,8 +891,24 @@ public final class BTLEServerLogRecovery {
     private var restartCount: Int = 0
     private var restartWorkItem: DispatchWorkItem?
     private var process: Process?
-    private var stdoutPipe: Pipe?
-    private var stderrPipe: Pipe?
+    private var stdoutSource: DispatchSourceRead?
+    private var stderrSource: DispatchSourceRead?
+    private var stdoutReadFD: Int32 = -1
+
+    private func currentStopEpoch() -> UInt64 {
+        epochLock.lock()
+        let value = latestStopEpoch
+        epochLock.unlock()
+        return value
+    }
+
+    private func incrementStopEpoch() -> UInt64 {
+        epochLock.lock()
+        latestStopEpoch &+= 1
+        let value = latestStopEpoch
+        epochLock.unlock()
+        return value
+    }
 
     public var state: BTLERecoveryState {
         queue.sync { currentState }
@@ -910,12 +944,11 @@ public final class BTLEServerLogRecovery {
         streamGeneration &+= 1
         restartWorkItem?.cancel()
         restartWorkItem = nil
-        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-        stderrPipe?.fileHandleForReading.readabilityHandler = nil
-        try? stdoutPipe?.fileHandleForReading.close()
-        try? stderrPipe?.fileHandleForReading.close()
-        stdoutPipe = nil
-        stderrPipe = nil
+        stdoutSource?.cancel()
+        stderrSource?.cancel()
+        stdoutSource = nil
+        stderrSource = nil
+        stdoutReadFD = -1
         if let proc = process {
             process = nil
             Self.terminateProcessGracefully(proc, forceKillDelay: forceKillDelaySeconds)
@@ -951,8 +984,10 @@ public final class BTLEServerLogRecovery {
     }
 
     public func start(profileStatus: BluetoothLoggingProfileStatus) {
+        let epoch = currentStopEpoch()
         queue.async { [weak self] in
             guard let self else { return }
+            self.activeStopEpoch = epoch
             self.isStarted = true
             self.lastProfileStatus = profileStatus
             self.reconcileLocked()
@@ -960,8 +995,10 @@ public final class BTLEServerLogRecovery {
     }
 
     public func stop(reasonState: BTLERecoveryState = .disabled) {
+        let epoch = incrementStopEpoch()
         queue.async { [weak self] in
             guard let self else { return }
+            self.activeStopEpoch = epoch
             self.isStarted = false
             self.restartCount = 0
             self.correlator.resetTransientState()
@@ -1032,6 +1069,53 @@ public final class BTLEServerLogRecovery {
         launchStreamLocked()
     }
 
+    private func drainNonBlockingFDLocked(_ fd: Int32, onData: (Data) -> Void) -> Bool {
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count > 0 {
+                onData(Data(bytes: buffer, count: count))
+                continue
+            }
+            if count == 0 {
+                return true // EOF
+            }
+            if errno == EINTR {
+                continue
+            }
+            if errno == EAGAIN || errno == EWOULDBLOCK {
+                return false
+            }
+            return true // Treat fatal read error as EOF to stop source
+        }
+    }
+
+    private func makePipeReadSourceLocked(
+        readHandle: FileHandle,
+        onData: @escaping (Data) -> Void,
+        onCancel: @escaping () -> Void
+    ) -> DispatchSourceRead {
+        let fd = readHandle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self, weak source] in
+            guard let self, let source else { return }
+            let reachedEOF = self.drainNonBlockingFDLocked(fd, onData: onData)
+            if reachedEOF {
+                source.cancel()
+            }
+        }
+        source.setCancelHandler {
+            try? readHandle.close()
+            onCancel()
+        }
+        source.resume()
+        return source
+    }
+
     private func launchStreamLocked() {
         teardownProcessLocked()
 
@@ -1047,45 +1131,26 @@ public final class BTLEServerLogRecovery {
         child.standardOutput = outPipe
         child.standardError = errPipe
 
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
-            self?.queue.async { [weak self] in
-                guard let self, self.streamGeneration == generation else { return }
-                let lines = self.lineBuffer.append(chunk)
-                for line in lines {
-                    self.handleParsedLineLocked(line)
-                }
-            }
-        }
-
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-            }
-        }
-
         child.terminationHandler = { [weak self] proc in
             self?.queue.async { [weak self] in
                 guard let self, self.streamGeneration == generation else { return }
-                self.stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-                self.stderrPipe?.fileHandleForReading.readabilityHandler = nil
-                if let remaining = try? self.stdoutPipe?.fileHandleForReading.readToEnd(), !remaining.isEmpty {
-                    let lines = self.lineBuffer.append(remaining)
-                    for line in lines {
-                        self.handleParsedLineLocked(line)
+                if let outSource = self.stdoutSource, self.stdoutReadFD >= 0 {
+                    let fd = self.stdoutReadFD
+                    _ = self.drainNonBlockingFDLocked(fd) { chunk in
+                        guard self.streamGeneration == generation else { return }
+                        let lines = self.lineBuffer.append(chunk)
+                        for line in lines {
+                            self.handleParsedLineLocked(line)
+                        }
                     }
+                    self.stdoutSource = nil
+                    self.stdoutReadFD = -1
+                    outSource.cancel()
                 }
                 guard self.streamGeneration == generation else { return }
-                try? self.stdoutPipe?.fileHandleForReading.close()
-                try? self.stderrPipe?.fileHandleForReading.close()
+                self.stderrSource?.cancel()
+                self.stderrSource = nil
                 self.process = nil
-                self.stdoutPipe = nil
-                self.stderrPipe = nil
 
                 guard self.shouldKeepStreamingLocked() else { return }
                 self.scheduleRestartLocked(reason: "log stream exited (\(proc.terminationStatus))")
@@ -1094,13 +1159,46 @@ public final class BTLEServerLogRecovery {
 
         do {
             try child.run()
+            try? outPipe.fileHandleForWriting.close()
+            try? errPipe.fileHandleForWriting.close()
+
+            let outReadHandle = outPipe.fileHandleForReading
+            let errReadHandle = errPipe.fileHandleForReading
+            let outFD = outReadHandle.fileDescriptor
+
+            let outSource = makePipeReadSourceLocked(
+                readHandle: outReadHandle,
+                onData: { [weak self] chunk in
+                    guard let self, self.streamGeneration == generation else { return }
+                    let lines = self.lineBuffer.append(chunk)
+                    for line in lines {
+                        self.handleParsedLineLocked(line)
+                    }
+                },
+                onCancel: { [weak self] in
+                    guard let self, self.streamGeneration == generation else { return }
+                    self.stdoutSource = nil
+                    self.stdoutReadFD = -1
+                }
+            )
+
+            let errSource = makePipeReadSourceLocked(
+                readHandle: errReadHandle,
+                onData: { _ in },
+                onCancel: { [weak self] in
+                    guard let self, self.streamGeneration == generation else { return }
+                    self.stderrSource = nil
+                }
+            )
+
             process = child
-            stdoutPipe = outPipe
-            stderrPipe = errPipe
+            stdoutSource = outSource
+            stderrSource = errSource
+            stdoutReadFD = outFD
             transitionStateLocked(.active)
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
+            try? outPipe.fileHandleForWriting.close()
+            try? errPipe.fileHandleForWriting.close()
             try? outPipe.fileHandleForReading.close()
             try? errPipe.fileHandleForReading.close()
             scheduleRestartLocked(reason: error.localizedDescription)
@@ -1144,18 +1242,17 @@ public final class BTLEServerLogRecovery {
         restartWorkItem?.cancel()
         restartWorkItem = nil
 
-        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-        stderrPipe?.fileHandleForReading.readabilityHandler = nil
-        let outPipe = stdoutPipe
-        let errPipe = stderrPipe
-        stdoutPipe = nil
-        stderrPipe = nil
+        let outSource = stdoutSource
+        let errSource = stderrSource
+        stdoutSource = nil
+        stderrSource = nil
+        stdoutReadFD = -1
 
         let proc = process
         process = nil
 
-        try? outPipe?.fileHandleForReading.close()
-        try? errPipe?.fileHandleForReading.close()
+        outSource?.cancel()
+        errSource?.cancel()
 
         if let proc {
             Self.terminateProcessGracefully(proc, forceKillDelay: forceKillDelaySeconds)
@@ -1186,7 +1283,7 @@ public final class BTLEServerLogRecovery {
             break
         case let .buttonEvents(events):
             restartCount = 0
-            let callback = onButtonEvent
+            let callback = _onButtonEvent
             callbackQueue.async {
                 for event in events {
                     callback?(event)
@@ -1200,7 +1297,7 @@ public final class BTLEServerLogRecovery {
                 isStarted = false
                 teardownProcessLocked()
                 transitionStateLocked(.pausedPrivateDataRedacted)
-                let callback = onRedactedObserved
+                let callback = _onRedactedObserved
                 callbackQueue.async {
                     callback?(true)
                 }
@@ -1211,7 +1308,7 @@ public final class BTLEServerLogRecovery {
                     return
                 }
                 lastUnattributedRedactedAt = now
-                let callback = onRedactedObserved
+                let callback = _onRedactedObserved
                 callbackQueue.async {
                     callback?(false)
                 }
@@ -1222,8 +1319,10 @@ public final class BTLEServerLogRecovery {
     private func transitionStateLocked(_ next: BTLERecoveryState) {
         guard currentState != next else { return }
         currentState = next
-        let callback = onStateChange
-        callbackQueue.async {
+        let callback = _onStateChange
+        let epoch = activeStopEpoch
+        callbackQueue.async { [weak self] in
+            guard let self, self.currentStopEpoch() == epoch else { return }
             callback?(next)
         }
     }

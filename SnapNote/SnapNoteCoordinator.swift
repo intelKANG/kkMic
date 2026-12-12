@@ -55,14 +55,20 @@ public actor SnapNoteCoordinator {
         let started = nowMs()
         if let last = lastCompletedMs, started >= last && started - last < 2500 { return outcome(nil, .busy) }
         inFlight = true
-        defer { inFlight = false; lastCompletedMs = nowMs() }
+        var phase: SnapNotePhase = .preflight
+        var noteMayExist = false, tagMayHaveBeenWritten = false
+        var succeeded = false
+        var candidateID: UUID?
+        defer {
+            inFlight = false
+            if noteMayExist || succeeded {
+                lastCompletedMs = nowMs()
+            }
+        }
         let currentUptime = DispatchTime.now().uptimeNanoseconds
         let (sum, overflow) = currentUptime.addingReportingOverflow(overallTimeoutNanoseconds)
         let deadline = overflow ? UInt64.max : sum
         let client = self.client, native = self.native, isRecording = self.isRecording, delay = self.delay
-        var phase: SnapNotePhase = .preflight
-        var noteMayExist = false, tagMayHaveBeenWritten = false
-        var candidateID: UUID?
         do {
             guard !(try await Self.before(deadline) { await isRecording() }) else { throw SnapNoteError.recording }
             try Task.checkCancellation()
@@ -90,8 +96,9 @@ public actor SnapNoteCoordinator {
                 let additions = current.values.filter { baselineB[$0.id] == nil }
                 guard additions.count <= 1 else { throw SnapNoteError.multipleCandidates }
                 guard let record = additions.first else { previous = nil; stable = 0; continue }
+                let minCreatedAt = triggerAt > Int64.min + 2000 ? triggerAt - 2000 : Int64.min
                 guard !record.isArchived, !record.isDeleted,
-                      record.createdAtMs >= triggerAt, record.createdAtMs <= nowMs() + 2500 else { throw SnapNoteError.candidateRejected }
+                      record.createdAtMs >= minCreatedAt, record.createdAtMs <= nowMs() + 2500 else { throw SnapNoteError.candidateRejected }
                 let trimmed = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
                 guard record.plainTextCount == 1, trimmed(record.title) == ".",
                       trimmed(record.bodyPreview).isEmpty || trimmed(record.bodyPreview) == ".",
@@ -111,6 +118,7 @@ public actor SnapNoteCoordinator {
             phase = .verifying
             let verification = try await Self.before(deadline) { try await client.recent() }
             guard let confirmed = verification[record.id], confirmed.tagNames.contains(normalizedTag) else { throw SnapNoteError.tagUnverified }
+            succeeded = true
             return outcome(record.id, nil, phase, true, tagMayHaveBeenWritten)
         } catch is CancellationError {
             return outcome(candidateID, .cancelled, phase, noteMayExist, tagMayHaveBeenWritten)

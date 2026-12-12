@@ -299,6 +299,102 @@ func waitFor(_ test: @Sendable () -> Bool) async throws {
         let overall = SnapNoteCoordinator(client:SlowService(), native:MockNative(), isRecording:{false}, overallTimeoutNanoseconds:10_000_000)
         let deadlineResult = await overall.createAndTag(shortcut:"shortcut:command:N")
         expect(deadlineResult.error == .timeout && !deadlineResult.noteMayExist, "overall preflight deadline")
+
+        // Host security policy tests on SnapNoteLocalTransport and SnapNoteMCPClient(token:endpoint:).
+        expect(SnapNoteLocalTransport.validEndpoint("http://localhost:31090/snapnote/data-source/mcp"), "localhost http allowed")
+        expect(SnapNoteLocalTransport.validEndpoint("http://[::1]:31090/snapnote/data-source/mcp"), "IPv6 loopback http allowed")
+        expect(SnapNoteLocalTransport.validEndpoint("http://192.168.1.50:31090/snapnote/data-source/mcp"), "RFC1918 192.168 http allowed")
+        expect(SnapNoteLocalTransport.validEndpoint("http://172.16.0.5:31090/snapnote/data-source/mcp"), "RFC1918 172.16 http allowed")
+        expect(SnapNoteLocalTransport.validEndpoint("https://snapnote.example.com/mcp"), "public https allowed")
+        expect(!SnapNoteLocalTransport.validEndpoint("http://example.com:31090/mcp"), "cleartext public hostname rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("http://8.8.8.8:31090/mcp"), "cleartext public IP rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("http://172.32.0.1:31090/mcp"), "non-RFC1918 172.32 http rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("http://169.254.169.254/latest/meta-data"), "link-local http rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("https://169.254.169.254/latest/meta-data"), "link-local https rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("http://[fe80::1]:31090/mcp"), "IPv6 link-local http rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("https://[fe80::1]:31090/mcp"), "IPv6 link-local https rejected")
+        expect(!SnapNoteLocalTransport.validEndpoint("http://[::ffff:169.254.169.254]:31090/mcp"), "IPv4-mapped link-local rejected")
+        do {
+            _ = try SnapNoteMCPClient(token: "mock-secret", endpoint: URL(string: "http://example.com/mcp")!)
+            fatalError("SnapNoteMCPClient(token:endpoint:) accepted cleartext public host")
+        } catch SnapNoteError.invalidEndpoint {}
+        do {
+            _ = try SnapNoteMCPClient(token: "mock-secret", endpoint: URL(string: "https://169.254.169.254/mcp")!)
+            fatalError("SnapNoteMCPClient(token:endpoint:) accepted link-local https host")
+        } catch SnapNoteError.invalidEndpoint {}
+        do {
+            let badTransport = SnapNoteLocalTransport(endpoint: URL(string: "http://example.com/mcp")!)
+            _ = try await badTransport.post(body: Data("{}".utf8), headers: [:], timeout: 1.0)
+            fatalError("SnapNoteLocalTransport.post accepted invalid endpoint")
+        } catch SnapNoteError.invalidEndpoint {}
+
+        // Spec-compliant SSE parsing: CRLF multi-line event and U+2028/U+2029 inside JSON string.
+        let crlfMultiLineSSE = "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":\"crlf-1\",\r\ndata: \"result\":{\"text\":\"hello\u{2028}world\u{2029}!\"}}\r\n\r\n".data(using: .utf8)!
+        let parsedCRLF = try SnapNoteMCPClient.parseRPC(crlfMultiLineSSE, contentType: "text/event-stream", expectedID: "crlf-1")
+        let parsedCRLFResult = parsedCRLF["result"] as? [String: Any]
+        expect(parsedCRLF["id"] as? String == "crlf-1" && parsedCRLFResult?["text"] as? String == "hello\u{2028}world\u{2029}!", "CRLF multi-line SSE with U+2028/U+2029 parsed intact")
+
+        // Cancellation propagation during SnapNoteMCPClient.initializeIfNeeded.
+        actor SlowInitHTTP: SnapNoteHTTPTransport {
+            var initCalls = 0
+            var failSlow = true
+            func post(body: Data, headers: [String: String], timeout: TimeInterval) async throws -> SnapNoteHTTPResponse {
+                let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let method = req["method"] as? String ?? ""
+                if method == "initialize" {
+                    initCalls += 1
+                    if failSlow {
+                        try await Task.sleep(nanoseconds: 5_000_000_000)
+                    }
+                    let id = req["id"] as? String ?? ""
+                    let data = try JSONSerialization.data(withJSONObject: ["jsonrpc":"2.0", "id":id, "result":["protocolVersion":"2025-06-18"]])
+                    return SnapNoteHTTPResponse(statusCode: 200, headers: ["Content-Type":"application/json"], data: data)
+                }
+                if method == "notifications/initialized" {
+                    return SnapNoteHTTPResponse(statusCode: 202)
+                }
+                let id = req["id"] as? String ?? ""
+                let data = try JSONSerialization.data(withJSONObject: ["jsonrpc":"2.0", "id":id, "result":["structuredContent":["service_key":"snapnote.data_source"]]])
+                return SnapNoteHTTPResponse(statusCode: 200, headers: ["Content-Type":"application/json"], data: data)
+            }
+            func setFast() { failSlow = false }
+            func calls() -> Int { initCalls }
+        }
+        let slowInitHTTP = SlowInitHTTP()
+        let cancelClient = try SnapNoteMCPClient(token: "mock-secret", transport: slowInitHTTP)
+        let initCancelTask = Task { try await cancelClient.verifyService() }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        initCancelTask.cancel()
+        let cancelStart = DispatchTime.now().uptimeNanoseconds
+        do {
+            try await initCancelTask.value
+            fatalError("cancelled initializeIfNeeded succeeded")
+        } catch SnapNoteError.cancelled {}
+        let cancelElapsedMs = (DispatchTime.now().uptimeNanoseconds - cancelStart) / 1_000_000
+        expect(cancelElapsedMs < 1000, "initializeIfNeeded cancellation propagated promptly")
+        await slowInitHTTP.setFast()
+        try await cancelClient.verifyService()
+        let totalInitCalls = await slowInitHTTP.calls()
+        expect(totalInitCalls == 2, "client recovers cleanly with fresh initialization after cancellation")
+
+        // SnapNoteCoordinator: preflight failure does not trigger cooldown; clock skew up to triggerAt - 2000 accepted.
+        actor RecordingFlag {
+            var value = true
+            func set(_ v: Bool) { value = v }
+            func get() -> Bool { value }
+        }
+        let skewMarker = SnapNoteRecord(id:noteID, createdAtMs:3500, title:".", bodyPreview:".", preview:".", plainTextCount:1, tagNames:[])
+        let skewTagged = SnapNoteRecord(id:noteID, createdAtMs:3500, title:".", bodyPreview:".", preview:".", plainTextCount:1, tagNames:["闪念"])
+        let skewService = MockService([[:], [:], [noteID:skewMarker], [noteID:skewMarker], [noteID:skewTagged]])
+        let recFlag = RecordingFlag()
+        let skewCoordinator = SnapNoteCoordinator(client:skewService, native:MockNative(), isRecording:{ await recFlag.get() }, nowMs:{ 5000 }, delay:{_ in})
+        let recBlocked = await skewCoordinator.createAndTag(shortcut:"shortcut:command+option:N")
+        expect(recBlocked.error == .recording && !recBlocked.noteMayExist, "preflight recording error")
+        await recFlag.set(false)
+        let afterPreflightFail = await skewCoordinator.createAndTag(shortcut:"shortcut:command+option:N")
+        expect(afterPreflightFail.succeeded && afterPreflightFail.noteID == noteID, "no cooldown after preflight failure and clock skew -1500ms accepted")
+
+        print("PASS: host validation, CRLF/U+2028 SSE, init cancellation, preflight cooldown, and clock skew")
         print("PASS: keychain mock, helper correlation, cancellation, disconnect and overall deadline")
         print("PASS: MCP authentication, parsing, correlation, tagging and fail-closed cases")
     }

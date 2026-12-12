@@ -72,14 +72,14 @@ public enum KKInputDeviceCatalog {
 
     /// Lists all currently connected physical input devices (excluding virtual/loopback devices).
     public static func listPhysicalDevices() throws -> [KKAudioInputDevice] {
-        try allDeviceIDs().compactMap { id in
-            let channels = (try? inputChannelCount(id)) ?? 0
+        try KKCoreAudioHelpers.allDeviceIDs(operationPrefix: "input").compactMap { id in
+            let channels = (try? KKCoreAudioHelpers.channelCount(id, scope: kAudioDevicePropertyScopeInput, operationPrefix: "input")) ?? 0
             guard channels > 0,
-                  let uid = try? stringProperty(id, kAudioDevicePropertyDeviceUID),
-                  let name = try? stringProperty(id, kAudioObjectPropertyName) else {
+                  let uid = try? KKCoreAudioHelpers.stringProperty(id, kAudioDevicePropertyDeviceUID, operation: "read input device property"),
+                  let name = try? KKCoreAudioHelpers.stringProperty(id, kAudioObjectPropertyName, operation: "read input device property") else {
                 return nil
             }
-            let transport = transportType(id)
+            let transport = KKCoreAudioHelpers.transportType(id)
             guard !isExcludedVirtualDevice(uid: uid, name: name, transportType: transport) else {
                 return nil
             }
@@ -111,7 +111,7 @@ public enum KKInputDeviceCatalog {
             &deviceID
         )
         guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
-        return try? stringProperty(deviceID, kAudioDevicePropertyDeviceUID)
+        return try? KKCoreAudioHelpers.stringProperty(deviceID, kAudioDevicePropertyDeviceUID, operation: "read input device property")
     }
 
     /// Resolves the Mac microphone to use for a session.
@@ -152,23 +152,16 @@ public enum KKInputDeviceCatalog {
         return physical.first
     }
 
-    /// Resolves against the live CoreAudio inventory.
-    public static func resolveCurrent(selectedUID: String) throws -> KKAudioInputDevice? {
-        let devices = try listPhysicalDevices()
-        let defaultUID = systemDefaultInputDeviceUID()
-        return resolve(selectedUID: selectedUID, available: devices, systemDefaultUID: defaultUID)
-    }
-
     internal static func resolveAudioDeviceID(forUID uid: String) throws -> AudioDeviceID {
         let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw KKCoreAudioError.missingDevice(uid) }
-        let matches = try allDeviceIDs().filter { id in
-            let channels = (try? inputChannelCount(id)) ?? 0
+        let matches = try KKCoreAudioHelpers.allDeviceIDs(operationPrefix: "input").filter { id in
+            let channels = (try? KKCoreAudioHelpers.channelCount(id, scope: kAudioDevicePropertyScopeInput, operationPrefix: "input")) ?? 0
             guard channels > 0,
-                  let devUID = try? stringProperty(id, kAudioDevicePropertyDeviceUID),
+                  let devUID = try? KKCoreAudioHelpers.stringProperty(id, kAudioDevicePropertyDeviceUID, operation: "read input device property"),
                   devUID == trimmed else { return false }
-            let name = (try? stringProperty(id, kAudioObjectPropertyName)) ?? ""
-            let transport = transportType(id)
+            let name = (try? KKCoreAudioHelpers.stringProperty(id, kAudioObjectPropertyName, operation: "read input device property")) ?? ""
+            let transport = KKCoreAudioHelpers.transportType(id)
             return !isExcludedVirtualDevice(uid: devUID, name: name, transportType: transport)
         }
         guard !matches.isEmpty else { throw KKCoreAudioError.missingDevice(uid) }
@@ -176,99 +169,5 @@ public enum KKInputDeviceCatalog {
             throw KKCoreAudioError.duplicateDeviceUID(uid)
         }
         return first
-    }
-
-    private static func allDeviceIDs() throws -> [AudioDeviceID] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var bytes: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &bytes
-        )
-        guard status == noErr else {
-            throw KKCoreAudioError.system(operation: "list input devices", status: status)
-        }
-        guard bytes % UInt32(MemoryLayout<AudioDeviceID>.stride) == 0 else {
-            throw KKCoreAudioError.unsupportedFormat("Invalid CoreAudio device inventory size")
-        }
-        let count = Int(bytes) / MemoryLayout<AudioDeviceID>.stride
-        if count == 0 { return [] }
-        var ids = [AudioDeviceID](repeating: 0, count: count)
-        status = ids.withUnsafeMutableBytes { raw in
-            AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                0,
-                nil,
-                &bytes,
-                raw.baseAddress!
-            )
-        }
-        guard status == noErr else {
-            throw KKCoreAudioError.system(operation: "read input devices", status: status)
-        }
-        return Array(ids.prefix(Int(bytes) / MemoryLayout<AudioDeviceID>.stride))
-    }
-
-    private static func stringProperty(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> String {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value)
-        guard status == noErr else {
-            throw KKCoreAudioError.system(operation: "read input device property", status: status)
-        }
-        guard let text = value?.takeRetainedValue() as String? else {
-            throw KKCoreAudioError.unsupportedFormat("Missing input device identity")
-        }
-        return text
-    }
-
-    private static func transportType(_ id: AudioDeviceID) -> UInt32 {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyTransportType,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var transport: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        _ = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport)
-        return transport
-    }
-
-    private static func inputChannelCount(_ id: AudioDeviceID) throws -> UInt32 {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size)
-        guard status == noErr else {
-            throw KKCoreAudioError.system(operation: "read input channel size", status: status)
-        }
-        guard size >= MemoryLayout<AudioBufferList>.size else { return 0 }
-        let raw = UnsafeMutableRawPointer.allocate(
-            byteCount: Int(size),
-            alignment: MemoryLayout<AudioBufferList>.alignment
-        )
-        defer { raw.deallocate() }
-        status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, raw)
-        guard status == noErr else {
-            throw KKCoreAudioError.system(operation: "read input channels", status: status)
-        }
-        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-        return list.reduce(0) { $0 + $1.mNumberChannels }
     }
 }

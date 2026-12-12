@@ -1,9 +1,11 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 @main
 struct kkMicMain {
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
         LegacyPreferencesMigrator.migrateIfNeeded()
         let application = NSApplication.shared
         let delegate = kkMicAppDelegate()
@@ -74,25 +76,38 @@ final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     static func loadAppIcon() -> NSImage? {
-        let bundled = Bundle.main.resourceURL?.appendingPathComponent("kkMic.icns")
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("kkMic.icns"),
+           let image = NSImage(contentsOf: bundled) {
+            return image
+        }
+        #if DEBUG
         let repoFallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Native/Assets/kkMic.icns")
-        return bundled.flatMap { NSImage(contentsOf: $0) }
-            ?? NSImage(contentsOf: repoFallback)
+        return NSImage(contentsOf: repoFallback)
+        #else
+        return nil
+        #endif
     }
 
     static func makeMenuBarTemplateImage() -> NSImage {
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("kkMic-logo.png")
+        let bundledImage = bundled.flatMap { NSImage(contentsOf: $0) }
+        let fallbackImage: NSImage?
+        #if DEBUG
         let repoFallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Native/Assets/kkMic-logo.png")
-        let source = bundled.flatMap { NSImage(contentsOf: $0) }
-            ?? NSImage(contentsOf: repoFallback)
+        fallbackImage = NSImage(contentsOf: repoFallback)
+        #else
+        fallbackImage = nil
+        #endif
+        let source = bundledImage
+            ?? fallbackImage
             ?? NSImage(size: NSSize(width: 18, height: 18))
 
         let ptSize = NSSize(width: 18, height: 18)
@@ -248,8 +263,15 @@ final class kkMicAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.confirmDiscardOrSaveIfNeeded() else {
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        model.disconnect()
+        model.disconnectSynchronously()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -53,6 +53,7 @@ struct SnapNoteView: View {
             }
             .animation(DS.stateAnimation, value: draftProvider)
             .animation(DS.stateAnimation, value: hasUnsavedChanges)
+            .animation(DS.stateAnimation, value: saveError)
         }
         .onAppear {
             loadFromModel()
@@ -104,16 +105,113 @@ struct SnapNoteView: View {
         saveError = nil
     }
 
+    private enum EndpointValidationError: Error {
+        case invalidURL
+        case invalidPort
+
+        var message: String {
+            switch self {
+            case .invalidURL:
+                return L10n.t("MCP 地址无效，请检查格式", "Invalid MCP URL format")
+            case .invalidPort:
+                return L10n.t("端口号无效（需为 1–65535）", "Invalid port number (must be 1–65535)")
+            }
+        }
+    }
+
+    private static func validateAndResolvePort(from rawEndpoint: String) -> Result<String?, EndpointValidationError> {
+        let trimmed = rawEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else {
+            return .failure(.invalidURL)
+        }
+
+        let lower = trimmed.lowercased()
+        let afterScheme: Substring
+        if lower.hasPrefix("https://") {
+            afterScheme = trimmed.dropFirst("https://".count)
+        } else if lower.hasPrefix("http://") {
+            afterScheme = trimmed.dropFirst("http://".count)
+        } else if trimmed.contains("://") {
+            return .failure(.invalidURL)
+        } else {
+            afterScheme = trimmed[...]
+        }
+
+        let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+        var authority = afterScheme[..<authorityEnd]
+        if let atIndex = authority.lastIndex(of: "@") {
+            authority = authority[authority.index(after: atIndex)...]
+        }
+        guard !authority.isEmpty else {
+            return .failure(.invalidURL)
+        }
+
+        let explicitPort: Substring?
+        if authority.hasPrefix("[") {
+            guard let closingBracket = authority.firstIndex(of: "]") else {
+                return .failure(.invalidURL)
+            }
+            let hostPart = authority[authority.index(after: authority.startIndex)..<closingBracket]
+            guard !hostPart.isEmpty else {
+                return .failure(.invalidURL)
+            }
+            let suffix = authority[authority.index(after: closingBracket)...]
+            if suffix.isEmpty {
+                explicitPort = nil
+            } else if suffix.hasPrefix(":") {
+                explicitPort = suffix.dropFirst()
+            } else {
+                return .failure(.invalidURL)
+            }
+        } else if let colonIndex = authority.firstIndex(of: ":") {
+            let hostPart = authority[..<colonIndex]
+            let portPart = authority[authority.index(after: colonIndex)...]
+            guard !hostPart.isEmpty else {
+                return .failure(.invalidURL)
+            }
+            if portPart.contains(":") {
+                return .failure(.invalidPort)
+            }
+            explicitPort = portPart
+        } else {
+            explicitPort = nil
+        }
+
+        if let explicitPort {
+            guard !explicitPort.isEmpty,
+                  explicitPort.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let parsed = Int(explicitPort),
+                  (1...65535).contains(parsed) else {
+                return .failure(.invalidPort)
+            }
+            return .success(String(parsed))
+        }
+
+        return .success(nil)
+    }
+
     @discardableResult
     private func performSave() -> Bool {
-        let resolvedPort = AppModel.extractPortString(from: draftEndpoint)
-            ?? String(AppModel.defaultSnapNotePort)
+        let resolvedPort: String?
+        if draftProvider == .snapNote {
+            switch Self.validateAndResolvePort(from: draftEndpoint) {
+            case .success(let port):
+                resolvedPort = port
+            case .failure(let error):
+                saveError = error.message
+                return false
+            }
+        } else {
+            resolvedPort = nil
+        }
+
         let ok = model.saveQuickNoteConfiguration(
             provider: draftProvider,
             tagName: draftTag,
             token: tokenInput,
             shortcutEncoded: draftShortcut ?? model.snapNoteShortcut,
-            mcpEndpoint: draftEndpoint,
+            mcpEndpoint: draftProvider == .snapNote ? draftEndpoint : nil,
             mcpPort: resolvedPort
         )
         if ok {
@@ -257,8 +355,15 @@ struct SnapNoteView: View {
                                 )
 
                             Button(L10n.t("录制…", "Record…")) {
+                                let previousStatus = model.statusText
                                 if let picked = model.pickSnapNoteShortcut(currentEncoded: draftShortcut) {
                                     draftShortcut = picked
+                                    saveError = nil
+                                } else if !model.statusText.isEmpty && model.statusText != previousStatus {
+                                    saveError = model.statusText
+                                } else if model.statusText == L10n.t("新建快捷键需包含修饰键", "Shortcut must include a modifier key")
+                                    || model.statusText == L10n.t("收音中，无法修改", "Cannot edit while recording") {
+                                    saveError = model.statusText
                                 }
                             }
                             .fixedSize()
@@ -284,7 +389,7 @@ struct SnapNoteView: View {
                         .disabled(model.isControlsLocked)
                 }
 
-                if hasUnsavedChanges {
+                if hasUnsavedChanges || (saveError?.isEmpty == false) {
                     CardDivider()
 
                     HStack(alignment: .center, spacing: DS.s12) {
@@ -294,7 +399,7 @@ struct SnapNoteView: View {
                                 Text(saveError)
                                     .font(.footnote)
                                     .foregroundStyle(.red)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                             }
                         } else {
                             HStack(spacing: 6) {
@@ -308,24 +413,26 @@ struct SnapNoteView: View {
 
                         Spacer()
 
-                        Button(L10n.t("放弃", "Discard")) {
-                            withAnimation(DS.stateAnimation) {
-                                tokenInput = ""
-                                loadFromModel()
+                        if hasUnsavedChanges {
+                            Button(L10n.t("放弃", "Discard")) {
+                                withAnimation(DS.stateAnimation) {
+                                    tokenInput = ""
+                                    loadFromModel()
+                                }
                             }
-                        }
-                        .fixedSize()
-                        .disabled(model.isControlsLocked)
-                        .help(L10n.t("放弃未保存的修改", "Discard unsaved changes"))
+                            .fixedSize()
+                            .disabled(model.isControlsLocked)
+                            .help(L10n.t("放弃未保存的修改", "Discard unsaved changes"))
 
-                        Button(L10n.t("保存", "Save")) {
-                            performSave()
+                            Button(L10n.t("保存", "Save")) {
+                                performSave()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .fixedSize()
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(model.isControlsLocked)
+                            .help(L10n.t("保存设置", "Save settings"))
                         }
-                        .buttonStyle(.borderedProminent)
-                        .fixedSize()
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(model.isControlsLocked)
-                        .help(L10n.t("保存设置", "Save settings"))
                     }
                     .transition(.opacity)
                 }

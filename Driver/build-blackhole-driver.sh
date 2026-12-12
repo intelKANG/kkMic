@@ -125,10 +125,14 @@ if [[ -f "$root/Driver/LICENSES/BlackHole-GPL-3.0.txt" ]]; then
 fi
 
 sign_identity="$(resolve_codesign_identity)"
+ts_flag="--timestamp=none"
+if [[ "${CODESIGN_TIMESTAMP:-0}" == "1" ]]; then
+  ts_flag="--timestamp"
+fi
 if [[ "$sign_identity" == "-" ]]; then
   codesign --force --deep --sign - --timestamp=none "$output"
 else
-  codesign --force --deep --options runtime --timestamp=none --sign "$sign_identity" "$output"
+  codesign --force --deep --options runtime "$ts_flag" --sign "$sign_identity" "$output"
 fi
 codesign --verify --deep --strict "$output"
 

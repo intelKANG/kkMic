@@ -76,6 +76,7 @@ struct GeneralView: View {
             }
         }
         .onAppear {
+            model.refreshPermissionStateOnAppActive()
             model.refreshBluetoothLoggingProfileStatus()
         }
     }
@@ -213,6 +214,7 @@ struct GeneralView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             .fixedSize()
+                            .disabled(model.isControlsLocked)
                         } else {
                             Button(L10n.t("检查更新", "Check for Updates")) {
                                 model.updater.checkForUpdates(userInitiated: true, showUpToDateAlert: true)
@@ -367,7 +369,7 @@ struct GeneralView: View {
                             .fixedSize()
                             .disabled(model.isControlsLocked || model.isBtleProfileRemoving)
 
-                            if model.isVirtualMicAvailable || DriverInstaller.isBundleInstalled {
+                            if model.isVirtualMicAvailable || model.isDriverBundleInstalled {
                                 Button(role: .destructive) {
                                     model.promptUninstallAudioDriverOnly()
                                 } label: {

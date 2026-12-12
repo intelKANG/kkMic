@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 public enum BluetoothLoggingProfileStatus: String, Equatable, Sendable {
@@ -202,6 +203,7 @@ public final class BluetoothLoggingProfileService: Sendable {
             }
         }
 
+        #if DEBUG
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -214,6 +216,7 @@ public final class BluetoothLoggingProfileService: Sendable {
         for candidate in candidates where fm.fileExists(atPath: candidate.path) {
             return candidate
         }
+        #endif
         return nil
     }
 
@@ -599,6 +602,12 @@ public final class BluetoothLoggingProfileService: Sendable {
             return true
         }
 
+        var hasExceededLimit: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return exceededLimit
+        }
+
         func finish(exitCode: Int32, trailingStdout: Data = Data(), limit: Int) {
             let cont: CheckedContinuation<BluetoothLoggingProfileCommandResult, Never>?
             let result: BluetoothLoggingProfileCommandResult
@@ -629,6 +638,12 @@ public final class BluetoothLoggingProfileService: Sendable {
         }
     }
 
+    private final class SourceHolder: @unchecked Sendable {
+        var stdoutSource: DispatchSourceRead?
+        var stderrSource: DispatchSourceRead?
+        var timeoutWork: DispatchWorkItem?
+    }
+
     @Sendable
     public static func defaultRunCommand(
         executablePath: String,
@@ -637,8 +652,10 @@ public final class BluetoothLoggingProfileService: Sendable {
         maxOutputBytes: Int
     ) async -> BluetoothLoggingProfileCommandResult {
         await withCheckedContinuation { continuation in
+            let ioQueue = DispatchQueue(label: "local.kkvoice.btle-profile-cmd")
             let state = CommandStateBox()
             state.setContinuation(continuation)
+            let sources = SourceHolder()
 
             let process = Process()
             let stdoutPipe = Pipe()
@@ -648,60 +665,142 @@ public final class BluetoothLoggingProfileService: Sendable {
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
 
-            let timeoutWork = DispatchWorkItem { [weak process] in
-                guard state.markTimedOut(), let process else { return }
-                let pid = process.processIdentifier
-                if process.isRunning {
-                    process.terminate()
-                }
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
-                    if process.isRunning && pid > 0 {
-                        kill(pid, SIGKILL)
+            func drainNonBlocking(_ fd: Int32, onChunk: (Data) -> Bool) -> Bool {
+                var buffer = [UInt8](repeating: 0, count: 16_384)
+                while true {
+                    let count = Darwin.read(fd, &buffer, buffer.count)
+                    if count > 0 {
+                        if !onChunk(Data(bytes: buffer, count: count)) {
+                            return true
+                        }
+                        continue
                     }
-                }
-            }
-
-            stdoutPipe.fileHandleForReading.readabilityHandler = { [weak process] handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    return
-                }
-                if state.appendStdout(chunk, limit: maxOutputBytes) {
-                    handle.readabilityHandler = nil
-                    if let process, process.isRunning {
-                        process.terminate()
+                    if count == 0 {
+                        return true
                     }
+                    if errno == EINTR {
+                        continue
+                    }
+                    if errno == EAGAIN || errno == EWOULDBLOCK {
+                        return false
+                    }
+                    return true
                 }
-            }
-
-            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    return
-                }
-                state.appendStderr(chunk, limit: 256 * 1024)
             }
 
             process.terminationHandler = { proc in
-                timeoutWork.cancel()
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                let remaining = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
-                try? stdoutPipe.fileHandleForReading.close()
-                try? stderrPipe.fileHandleForReading.close()
-                state.finish(exitCode: proc.terminationStatus, trailingStdout: remaining, limit: maxOutputBytes)
+                ioQueue.async {
+                    sources.timeoutWork?.cancel()
+                    sources.timeoutWork = nil
+                    if let outSource = sources.stdoutSource {
+                        if !state.hasExceededLimit {
+                            let fd = stdoutPipe.fileHandleForReading.fileDescriptor
+                            if fd >= 0 {
+                                _ = drainNonBlocking(fd) { chunk in
+                                    !state.appendStdout(chunk, limit: maxOutputBytes)
+                                }
+                            }
+                        }
+                        sources.stdoutSource = nil
+                        outSource.cancel()
+                    }
+                    if let errSource = sources.stderrSource {
+                        let fd = stderrPipe.fileHandleForReading.fileDescriptor
+                        if fd >= 0 {
+                            _ = drainNonBlocking(fd) { chunk in
+                                state.appendStderr(chunk, limit: 256 * 1024)
+                                return true
+                            }
+                        }
+                        sources.stderrSource = nil
+                        errSource.cancel()
+                    }
+                    state.finish(exitCode: proc.terminationStatus, limit: maxOutputBytes)
+                }
             }
 
-            do {
-                try process.run()
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
-            } catch {
-                timeoutWork.cancel()
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                state.finish(exitCode: -1, limit: maxOutputBytes)
+            ioQueue.async {
+                let timeoutWork = DispatchWorkItem { [weak proc = process] in
+                    guard state.markTimedOut(), let proc else { return }
+                    let pid = proc.processIdentifier
+                    if proc.isRunning {
+                        proc.terminate()
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
+                        if proc.isRunning && pid > 0 {
+                            kill(pid, SIGKILL)
+                        }
+                    }
+                }
+                sources.timeoutWork = timeoutWork
+
+                do {
+                    try process.run()
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+
+                    let outReadHandle = stdoutPipe.fileHandleForReading
+                    let errReadHandle = stderrPipe.fileHandleForReading
+                    let outFD = outReadHandle.fileDescriptor
+                    let errFD = errReadHandle.fileDescriptor
+
+                    let outFlags = fcntl(outFD, F_GETFL)
+                    if outFlags >= 0 { _ = fcntl(outFD, F_SETFL, outFlags | O_NONBLOCK) }
+                    let errFlags = fcntl(errFD, F_GETFL)
+                    if errFlags >= 0 { _ = fcntl(errFD, F_SETFL, errFlags | O_NONBLOCK) }
+
+                    let outSource = DispatchSource.makeReadSource(fileDescriptor: outFD, queue: ioQueue)
+                    outSource.setEventHandler { [weak proc = process, weak outSource] in
+                        guard let outSource else { return }
+                        let shouldStop = drainNonBlocking(outFD) { chunk in
+                            if state.appendStdout(chunk, limit: maxOutputBytes) {
+                                if let proc, proc.isRunning {
+                                    proc.terminate()
+                                }
+                                return false
+                            }
+                            return true
+                        }
+                        if shouldStop {
+                            sources.stdoutSource = nil
+                            outSource.cancel()
+                        }
+                    }
+                    outSource.setCancelHandler {
+                        try? outReadHandle.close()
+                    }
+
+                    let errSource = DispatchSource.makeReadSource(fileDescriptor: errFD, queue: ioQueue)
+                    errSource.setEventHandler { [weak errSource] in
+                        guard let errSource else { return }
+                        let shouldStop = drainNonBlocking(errFD) { chunk in
+                            state.appendStderr(chunk, limit: 256 * 1024)
+                            return true
+                        }
+                        if shouldStop {
+                            sources.stderrSource = nil
+                            errSource.cancel()
+                        }
+                    }
+                    errSource.setCancelHandler {
+                        try? errReadHandle.close()
+                    }
+
+                    sources.stdoutSource = outSource
+                    sources.stderrSource = errSource
+                    outSource.resume()
+                    errSource.resume()
+
+                    ioQueue.asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
+                } catch {
+                    sources.timeoutWork?.cancel()
+                    sources.timeoutWork = nil
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    try? stdoutPipe.fileHandleForReading.close()
+                    try? stderrPipe.fileHandleForReading.close()
+                    state.finish(exitCode: -1, limit: maxOutputBytes)
+                }
             }
         }
     }

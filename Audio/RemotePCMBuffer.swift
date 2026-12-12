@@ -1,118 +1,110 @@
 import Foundation
 
 /// A bounded 48 kHz stereo buffer fed with 16 kHz mono signed 16-bit samples.
-/// No microphone or audio device is opened by this type.
+/// Uses a lock-free SPSC ring buffer so the real-time CoreAudio render path performs zero
+/// allocations and takes no locks. No microphone or audio device is opened by this type.
 public final class RemotePCMBuffer {
     public static let inputRate = 16_000
     public static let outputRate = 48_000
     public static let channels = 2
 
-    private let lock = NSLock()
-    private var samples: [Float]
-    private var readIndex = 0
-    private var count = 0
+    /// Serializes control-plane and producer calls (`start`, `stop`, `appendPCM16LE`).
+    /// Never acquired on the real-time `render` path.
+    private let producerLock = NSLock()
+    private let ring: LockFreeStereoRingBuffer
+    private let holdUntilUptimeNsec = AtomicInt64(0)
     private var previous: Float?
-    private var activeSession: UUID?
-    private var droppedFrameCount = 0
-    private var holdRenderUntilUptime: TimeInterval = 0
-    public var droppedFrames: Int {
-        lock.lock(); defer { lock.unlock() }
-        return droppedFrameCount
-    }
 
     /// Capacity is measured in output stereo frames; oldest frames are dropped on overflow.
     public init(capacityFrames: Int = 48_000) {
-        precondition(capacityFrames > 0)
-        samples = Array(repeating: 0, count: capacityFrames * Self.channels)
+        self.ring = LockFreeStereoRingBuffer(capacityFrames: capacityFrames)
     }
 
     public func start(session: UUID) {
-        lock.lock(); defer { lock.unlock() }
-        clearLocked()
-        activeSession = session
-        droppedFrameCount = 0
+        producerLock.lock(); defer { producerLock.unlock() }
+        ring.beginSession(session) {
+            self.previous = nil
+            self.holdUntilUptimeNsec.store(0)
+        }
     }
 
     /// Stale stop requests cannot cancel a newer recording.
     @discardableResult public func stop(session: UUID) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard activeSession == session else { return false }
-        activeSession = nil
-        clearLocked()
-        return true
+        producerLock.lock(); defer { producerLock.unlock() }
+        return ring.endSession(session) {
+            self.previous = nil
+            self.holdUntilUptimeNsec.store(0)
+        }
     }
 
     /// Converts PCM to interleaved float stereo, preserving interpolation across packets.
     /// Returns false for stale packets or non-whole little-endian samples.
     @discardableResult public func appendPCM16LE(_ data: Data, session: UUID) -> Bool {
         guard data.count.isMultiple(of: 2) else { return false }
-        lock.lock(); defer { lock.unlock() }
-        guard activeSession == session else { return false }
-        let bytes = [UInt8](data)
-        for offset in stride(from: 0, to: bytes.count, by: 2) {
-            let bits = UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
-            let current = Float(Int16(bitPattern: bits)) / 32768.0
-            let prior = previous ?? current
-            // Three 48 kHz frames for each 16 kHz sample. Resampling has one-sample latency.
-            for phase in 1...3 {
-                let value = prior + (current - prior) * (Float(phase) / 3.0)
-                appendFrameLocked(value)
+        producerLock.lock(); defer { producerLock.unlock() }
+        guard let seq = ring.activeSequence(for: session) else { return false }
+        data.withUnsafeBytes { raw in
+            let byteCount = raw.count
+            guard byteCount >= 2, let base = raw.baseAddress else { return }
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            var offset = 0
+            while offset + 1 < byteCount {
+                let bits = UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+                let current = Float(Int16(bitPattern: bits)) / 32768.0
+                let prior = previous ?? current
+                // Three 48 kHz frames for each 16 kHz sample. Resampling has one-sample latency.
+                for phase in 1...3 {
+                    let value = prior + (current - prior) * (Float(phase) / 3.0)
+                    _ = ring.pushStereoFrame(value, expectedSeq: seq)
+                }
+                previous = current
+                offset += 2
             }
-            previous = current
         }
         return true
     }
 
     /// Holds draining queued PCM until the given monotonic uptime while continuing to buffer incoming frames.
     public func holdRender(until uptime: TimeInterval) {
-        lock.lock(); defer { lock.unlock() }
-        if uptime > holdRenderUntilUptime {
-            holdRenderUntilUptime = uptime
+        guard uptime.isFinite, uptime > 0 else { return }
+        let clamped = min(uptime, Double(Int64.max) / 1_000_000_000.0)
+        let targetNsec = Int64(clamped * 1_000_000_000.0)
+        while true {
+            let current = holdUntilUptimeNsec.load()
+            if targetNsec <= current { return }
+            if holdUntilUptimeNsec.compareAndSwap(expected: current, desired: targetNsec) {
+                return
+            }
         }
+    }
+
+    /// Lock-free, zero-allocation real-time render directly into `destination` (`frameCount * 2` floats).
+    /// Underruns, stale sessions, or active pre-roll holds write silence.
+    public func render(into destination: UnsafeMutablePointer<Float>, frameCount: Int, session: UUID) {
+        guard frameCount > 0 else { return }
+        let holdNsec = holdUntilUptimeNsec.load()
+        if holdNsec > 0 {
+            let nowNsec = KKCoreAudioHelpers.monotonicUptimeNsec()
+            if nowNsec < UInt64(holdNsec) {
+                destination.initialize(repeating: 0, count: frameCount * Self.channels)
+                return
+            }
+            _ = holdUntilUptimeNsec.compareAndSwap(expected: holdNsec, desired: 0)
+        }
+        ring.render(into: destination, frameCount: frameCount, session: session)
     }
 
     /// Always returns the requested number of interleaved samples; underruns are silent.
     public func render(frameCount: Int, session: UUID) -> [Float] {
         precondition(frameCount >= 0)
-        lock.lock(); defer { lock.unlock() }
         var output = Array(repeating: Float.zero, count: frameCount * Self.channels)
-        guard activeSession == session else { return output }
-        if holdRenderUntilUptime > 0 {
-            if ProcessInfo.processInfo.systemUptime < holdRenderUntilUptime {
-                return output
+        if frameCount > 0 {
+            output.withUnsafeMutableBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    render(into: base, frameCount: frameCount, session: session)
+                }
             }
-            holdRenderUntilUptime = 0
         }
-        let take = min(output.count, count)
-        for index in 0..<take {
-            output[index] = samples[readIndex]
-            samples[readIndex] = 0
-            readIndex = (readIndex + 1) % samples.count
-        }
-        count -= take
         return output
-    }
-
-    private func appendFrameLocked(_ value: Float) {
-        if count + Self.channels > samples.count {
-            for _ in 0..<Self.channels {
-                samples[readIndex] = 0
-                readIndex = (readIndex + 1) % samples.count
-                count -= 1
-            }
-            droppedFrameCount += 1
-        }
-        for _ in 0..<Self.channels {
-            samples[(readIndex + count) % samples.count] = value
-            count += 1
-        }
-    }
-
-    private func clearLocked() {
-        for index in samples.indices { samples[index] = 0 }
-        readIndex = 0
-        count = 0
-        previous = nil
-        holdRenderUntilUptime = 0
     }
 }

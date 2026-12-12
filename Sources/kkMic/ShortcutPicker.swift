@@ -311,6 +311,15 @@ private struct ShortcutRecorderPanelView: View {
     }
 }
 
+@MainActor
+private final class ModalPanelCloseDelegate: NSObject, NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        if NSApp.modalWindow != nil {
+            NSApp.stopModal(withCode: .cancel)
+        }
+    }
+}
+
 /// Capture in the foreground with a SwiftUI recording panel and localized manual fallback.
 enum ShortcutPicker {
     @MainActor
@@ -328,6 +337,8 @@ enum ShortcutPicker {
         panel.title = L10n.t("录制快捷键", "Record Shortcut")
         panel.isReleasedWhenClosed = false
         panel.appearance = AppModel.currentWindowAppearance
+        let closeDelegate = ModalPanelCloseDelegate()
+        panel.delegate = closeDelegate
 
         let rootView = ShortcutRecorderPanelView(
             state: state,
@@ -383,10 +394,13 @@ enum ShortcutPicker {
         }
         defer {
             if let monitor { NSEvent.removeMonitor(monitor) }
+            panel.delegate = nil
             panel.orderOut(nil)
         }
 
-        let response = NSApp.runModal(for: panel)
+        let response = withExtendedLifetime(closeDelegate) {
+            NSApp.runModal(for: panel)
+        }
         return response == .OK ? confirmedResult : nil
     }
 }

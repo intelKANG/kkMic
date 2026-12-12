@@ -3,13 +3,19 @@ import CoreFoundation
 
 /// MCP Streamable HTTP client. No credentials or note contents are written to logs.
 public actor SnapNoteMCPClient: SnapNoteService {
+    private struct InitAttempt {
+        let id: UUID
+        let task: Task<Void, Error>
+        var waiters: Set<UUID>
+    }
+
     private let token: String
     private let transport: SnapNoteHTTPTransport
     private let timeout: TimeInterval
     private var protocolVersion = "2025-06-18"
     private var sessionID: String?
     private var initialized = false
-    private var initializing: Task<Void, Error>?
+    private var initializing: InitAttempt?
 
     public init(token raw: String, transport: SnapNoteHTTPTransport = SnapNoteLocalTransport(), timeout: TimeInterval = 1.8) throws {
         let normalized = try SnapNoteToken.normalize(raw)
@@ -18,8 +24,9 @@ public actor SnapNoteMCPClient: SnapNoteService {
 
     public init(token raw: String, endpoint: URL, timeout: TimeInterval = 1.8) throws {
         let normalized = try SnapNoteToken.normalize(raw)
+        let validated = try SnapNoteLocalTransport.validateEndpointURL(endpoint)
         self.token = normalized
-        self.transport = SnapNoteLocalTransport(endpoint: endpoint)
+        self.transport = SnapNoteLocalTransport(endpoint: validated)
         self.timeout = timeout
     }
 
@@ -47,12 +54,64 @@ public actor SnapNoteMCPClient: SnapNoteService {
     }
 
     private func initializeIfNeeded() async throws {
+        try Task.checkCancellation()
         if initialized { return }
-        if let task = initializing { return try await task.value }
-        let task = Task { try await self.performInitialization() }
-        initializing = task
-        do { try await task.value; initializing = nil }
-        catch { initializing = nil; throw error }
+
+        let waiterID = UUID()
+        let initID: UUID
+        let initTask: Task<Void, Error>
+        if var existing = initializing {
+            existing.waiters.insert(waiterID)
+            initializing = existing
+            initID = existing.id
+            initTask = existing.task
+        } else {
+            let id = UUID()
+            let task = Task {
+                do {
+                    try await self.performInitialization()
+                    self.clearInitializationIfMatching(id: id)
+                } catch {
+                    self.clearInitializationIfMatching(id: id)
+                    throw error
+                }
+            }
+            initializing = InitAttempt(id: id, task: task, waiters: [waiterID])
+            initID = id
+            initTask = task
+        }
+
+        do {
+            try await withTaskCancellationHandler {
+                try await initTask.value
+            } onCancel: {
+                Task { await self.finishInitWaiter(initID: initID, waiterID: waiterID, cancelled: true) }
+            }
+            finishInitWaiter(initID: initID, waiterID: waiterID, cancelled: false)
+        } catch {
+            finishInitWaiter(initID: initID, waiterID: waiterID, cancelled: Task.isCancelled)
+            if error is CancellationError { throw SnapNoteError.cancelled }
+            throw error
+        }
+    }
+
+    private func clearInitializationIfMatching(id: UUID) {
+        if initializing?.id == id {
+            initializing = nil
+        }
+    }
+
+    private func finishInitWaiter(initID: UUID, waiterID: UUID, cancelled: Bool) {
+        guard var current = initializing, current.id == initID else { return }
+        guard current.waiters.remove(waiterID) != nil else { return }
+        if current.waiters.isEmpty {
+            initializing = nil
+            if cancelled {
+                current.task.cancel()
+            }
+        } else {
+            initializing = current
+        }
     }
 
     private func performInitialization() async throws {
@@ -115,16 +174,56 @@ public actor SnapNoteMCPClient: SnapNoteService {
         return message
     }
 
+    /// Spec-compliant WHATWG SSE line splitting: splits ONLY on `\r\n`, `\n`, or `\r`.
+    /// Never splits on `\u{2028}`/`\u{2029}` and never inserts spurious empty lines inside `\r\n`.
+    internal static func splitSSELines(_ data: Data) throws -> [String] {
+        var bytes = data
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
+            bytes = bytes.dropFirst(3)
+        }
+        guard String(data: bytes, encoding: .utf8) != nil else {
+            throw SnapNoteError.protocolError
+        }
+        var lines: [String] = []
+        var start = bytes.startIndex
+        var index = start
+        while index < bytes.endIndex {
+            let b = bytes[index]
+            if b == 0x0D || b == 0x0A {
+                guard let line = String(data: bytes[start..<index], encoding: .utf8) else {
+                    throw SnapNoteError.protocolError
+                }
+                lines.append(line)
+                index = bytes.index(after: index)
+                if b == 0x0D, index < bytes.endIndex, bytes[index] == 0x0A {
+                    index = bytes.index(after: index)
+                }
+                start = index
+            } else {
+                index = bytes.index(after: index)
+            }
+        }
+        if start < bytes.endIndex {
+            guard let line = String(data: bytes[start..<bytes.endIndex], encoding: .utf8) else {
+                throw SnapNoteError.protocolError
+            }
+            lines.append(line)
+        }
+        return lines
+    }
+
     static func parseRPC(_ data: Data, contentType: String, expectedID: String?) throws -> [String: Any] {
         guard data.count <= 5_000_000 else { throw SnapNoteError.protocolError }
         var payloads: [Data] = []
         if contentType.lowercased().contains("text/event-stream") {
-            guard let string = String(data: data, encoding: .utf8) else { throw SnapNoteError.protocolError }
+            let lines = try splitSSELines(data)
             var eventLines: [String] = []
-            for raw in string.components(separatedBy: .newlines) {
-                let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
-                if line.hasPrefix("data:") { eventLines.append(String(line.dropFirst(5)).replacingOccurrences(of: "^ ", with: "", options: .regularExpression)) }
-                else if line.isEmpty && !eventLines.isEmpty {
+            for line in lines {
+                if line.hasPrefix("data:") {
+                    var value = line.dropFirst(5)
+                    if value.first == " " { value = value.dropFirst() }
+                    eventLines.append(String(value))
+                } else if line.isEmpty && !eventLines.isEmpty {
                     if let bytes = eventLines.joined(separator: "\n").data(using: .utf8) { payloads.append(bytes) }
                     eventLines = []
                 }

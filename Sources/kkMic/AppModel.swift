@@ -179,8 +179,6 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     }
 }
 
-typealias SidebarPage = SidebarTab
-
 enum ConnectionPhase: Equatable {
     case disconnected
     case connecting
@@ -454,86 +452,27 @@ final class AppModel: ObservableObject {
         ownBtleProfileStatus == .installed
     }
 
+    private var activeOrFallbackRemoteInfo: ConnectedRemoteInfo {
+        if let activeUUID = activeRemoteUUID, let info = remotesByUUID[activeUUID] {
+            return info
+        }
+        return ConnectedRemoteInfo(
+            uuid: Self.fallbackSingleRemoteUUID,
+            isSyntheticFallback: true,
+            modelFamily: remoteModelFamily,
+            variant: remoteVariant,
+            firmwareRevision: remoteFirmwareRevision,
+            hidVersion: remoteHIDVersion,
+            requiresBtleLogRecovery: remoteRequiresBtleLogRecovery
+        )
+    }
+
     var remoteBatchBadgeText: String? {
-        let trimmedFW = remoteFirmwareRevision?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fw = (trimmedFW?.isEmpty == false) ? trimmedFW : nil
-
-        if let variant = remoteVariant?.lowercased(), !variant.isEmpty {
-            switch variant {
-            case "g9n9n_jieli_011b":
-                return "G9N9N · 0x011B"
-            case "g9n9n_native_26_2":
-                return "G9N9N · FW \(fw ?? "26.2")"
-            case "g9n9n_short_26_7":
-                return "G9N9N · FW \(fw ?? "26.7")"
-            case "g9n9n_short_26_0":
-                return "G9N9N · FW \(fw ?? "26.0")"
-            case "g9n9n_0110":
-                if let fw { return "G9N9N · FW \(fw)" }
-                return "G9N9N · 0x0110"
-            case "g9n9n_generic":
-                if remoteHIDVersion == 0x011B { return "G9N9N · 0x011B" }
-                if let fw { return "G9N9N · FW \(fw)" }
-                if remoteHIDVersion == 0x0110 { return "G9N9N · 0x0110" }
-                return "G9N9N"
-            case "gy3le_streamer":
-                return "GY3LE · Streamer"
-            case "android_tv_generic":
-                break
-            default:
-                break
-            }
-        }
-
-        if let family = remoteModelFamily?.lowercased(), !family.isEmpty {
-            switch family {
-            case "g9n9n":
-                if remoteHIDVersion == 0x011B { return "G9N9N · 0x011B" }
-                if let fw { return "G9N9N · FW \(fw)" }
-                if remoteHIDVersion == 0x0110 { return "G9N9N · 0x0110" }
-                return "G9N9N"
-            case "gy3le":
-                return "GY3LE · Streamer"
-            case "google_tv_generic":
-                return "Google TV"
-            case "android_tv_g10":
-                return "Remote G10"
-            case "android_tv_g20s":
-                return "G20S PRO"
-            case "android_tv_ur02":
-                return "UR02"
-            case "android_tv_atvv":
-                return "Android TV · ATVV"
-            default:
-                break
-            }
-        }
-
-        if remoteHIDVersion == 0x011B {
-            return "G9N9N · 0x011B"
-        }
-        return nil
+        activeOrFallbackRemoteInfo.badgeText
     }
 
     var resolvedBtleReportLayout: BTLERemoteReportLayout {
-        if let variant = remoteVariant?.lowercased() {
-            if variant == "g9n9n_jieli_011b" {
-                return .consumerReport2
-            }
-            if variant == "g9n9n_short_26_7"
-                || variant == "g9n9n_short_26_0"
-                || variant == "g9n9n_native_26_2"
-                || variant == "g9n9n_0110" {
-                return .indexedReport1
-            }
-        }
-        if remoteHIDVersion == 0x011B {
-            return .consumerReport2
-        }
-        if remoteHIDVersion == 0x0110 {
-            return .indexedReport1
-        }
-        return .auto
+        activeOrFallbackRemoteInfo.btleReportLayout
     }
 
     var isRemoteBatteryLow: Bool {
@@ -555,6 +494,7 @@ final class AppModel: ObservableObject {
     @Published var availableDevices: [KKAudioOutputDevice] = []
     @Published var selectedDeviceIndex: Int = 0
     @Published var deviceLoadFailed: Bool = false
+    @Published private(set) var isDriverBundleInstalled: Bool = DriverInstaller.isBundleInstalled
     @Published var isDriverInstalling: Bool = false
     @Published var driverInstallMessage: String? = nil
     @Published var driverInstallError: String? = nil
@@ -567,7 +507,6 @@ final class AppModel: ObservableObject {
     @Published var isWakeFollowingInput: Bool = true
     @Published var inputSelectionIndex: Int = 0
     @Published var shortcutTriggerMode: InputShortcutTriggerMode = .toggle
-    @Published var voiceModeIndex: Int = 0
     @Published var customWakeTitle: String = L10n.t("自定义…", "Custom…")
     @Published var customInputTitle: String = L10n.t("自定义…", "Custom…")
 
@@ -612,7 +551,7 @@ final class AppModel: ObservableObject {
     }
 
     private let bridge = RemoteBridge()
-    private let snapTokenStore = SnapNoteTokenStore()
+    private let snapTokenStore: SnapNoteTokenStore
     private var snapAdapter: SnapNoteHelperActionAdapter?
     private var snapTask: Task<Void, Never>? {
         didSet { isSnapNoteBusy = (snapTask != nil) }
@@ -677,6 +616,7 @@ final class AppModel: ObservableObject {
     private var remotesByUUID: [UUID: ConnectedRemoteInfo] = [:]
     private var remoteOrder: [UUID] = []
     private var activeRemoteUUID: UUID? = nil
+    private var recordingRemoteUUID: UUID? = nil
 
     private struct RecentButtonEvent {
         let source: ButtonEventSource
@@ -687,7 +627,8 @@ final class AppModel: ObservableObject {
     private nonisolated(unsafe) let btleLogRecovery: BTLEServerLogRecovery
     private let btleDefaults: UserDefaults
     private let clock: () -> TimeInterval
-    private var bleConnected: Bool = false
+    private var btleRecoveryStateVersion: UInt64 = 0
+    private var btleRecoveryAllowsActive: Bool = false
     private var recentButtonEvents: [ButtonDedupKey: RecentButtonEvent] = [:]
     private var lastUnattributedProfileRefreshAt: TimeInterval? = nil
     private var btleProfileCheckTask: Task<Void, Never>? = nil
@@ -732,6 +673,8 @@ final class AppModel: ObservableObject {
     private var inputAppWatchdog: Timer?
     private var inputAppObservedActive = false
     private var inputAppInactiveSamples = 0
+    private var inputAppWatchdogGeneration: UInt64 = 0
+    private var inputAppWatchdogCheckInFlight = false
     private let keyboardSettings = KeyboardSettings()
     private var keyboardStatus = KeyboardListenerStatus()
     private var selectedDeviceUID: String?
@@ -781,7 +724,8 @@ final class AppModel: ObservableObject {
             guard let self else { throw NSError(domain: "kkMic", code: 11) }
             var enriched = message
             if enriched["type"] as? String == "ensure_capture",
-               let activeUUID = self.connectedPeripheralUUID {
+               let activeUUID = (self.recordingRemoteUUID != Self.fallbackSingleRemoteUUID ? self.recordingRemoteUUID : nil)
+                ?? self.connectedPeripheralUUID {
                 enriched["peripheralUuid"] = activeUUID.uuidString
             }
             if enriched["type"] as? String == "set_escape_cancel",
@@ -833,7 +777,6 @@ final class AppModel: ObservableObject {
     }
 
     var canConnect: Bool { !isSessionActive && isVirtualMicAvailable && !isDriverInstalling }
-    var canDisconnect: Bool { isSessionActive }
     var canCaptureShortcut: Bool { !isRecording }
     var isControlsLocked: Bool { isRecording }
     var isVirtualMicAvailable: Bool {
@@ -951,11 +894,13 @@ final class AppModel: ObservableObject {
         btleLogRecovery: BTLEServerLogRecovery = BTLEServerLogRecovery(),
         btleDefaults: UserDefaults = .standard,
         mappingDefaults: UserDefaults = .standard,
+        snapTokenStore: SnapNoteTokenStore = SnapNoteTokenStore(),
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         let resolvedUpdater = updater ?? AppUpdater.shared
         self.autoRefreshDevices = autoRefreshDevices
         self.updater = resolvedUpdater
+        self.snapTokenStore = snapTokenStore
         self.customCommandSender = commandSender
         self.customShortcutSender = shortcutSender
         self.customHoldDownSender = holdDownSender
@@ -984,7 +929,6 @@ final class AppModel: ObservableObject {
         }
         let initialMappings = self.mappingStore.load(profile: .standard)
         self.mappings = initialMappings
-        self.voiceModeIndex = 1
         keyboardSettings.migrateSameKeyWakeToFollowIfNeeded()
         self.isWakeFollowingInput = keyboardSettings.isWakeFollowingInput
         self.wakeSelectionIndex = keyboardSettings.wakeSelection(choices: InputShortcut.choices)
@@ -1012,15 +956,15 @@ final class AppModel: ObservableObject {
             self.snapNoteTagName = Self.defaultQuickNoteTagName
         }
         let storedPort = UserDefaults.standard.integer(forKey: snapNoteMCPPortKey)
-        let fallbackPort = (1...65535).contains(storedPort) ? storedPort : Self.defaultSnapNotePort
+        let fallbackPort: Int? = (1...65535).contains(storedPort) ? storedPort : nil
         if let storedEndpoint = UserDefaults.standard.string(forKey: snapNoteMCPEndpointKey),
            let normalized = Self.normalizeMCPEndpoint(storedEndpoint, fallbackPort: fallbackPort) {
             self.snapNoteMCPEndpoint = normalized.endpoint
-            self.snapNoteMCPPort = String(normalized.port)
-        } else if (1...65535).contains(storedPort),
-                  let withPort = Self.applyingPort(String(storedPort), to: Self.defaultSnapNoteEndpoint) {
+            self.snapNoteMCPPort = normalized.port.map(String.init) ?? ""
+        } else if let fallbackPort,
+                  let withPort = Self.applyingPort(String(fallbackPort), to: Self.defaultSnapNoteEndpoint) {
             self.snapNoteMCPEndpoint = withPort
-            self.snapNoteMCPPort = String(storedPort)
+            self.snapNoteMCPPort = String(fallbackPort)
         } else {
             self.snapNoteMCPEndpoint = Self.defaultSnapNoteEndpoint
             self.snapNoteMCPPort = String(Self.defaultSnapNotePort)
@@ -1072,6 +1016,9 @@ final class AppModel: ObservableObject {
                     return
                 }
                 if self.btlePrivateDataRedacted && state == .active {
+                    return
+                }
+                if state == .active && (!self.btleRecoveryAllowsActive || self.btleProfileStatus != .installed) {
                     return
                 }
                 self.btleLogRecoveryState = state
@@ -1273,11 +1220,19 @@ final class AppModel: ObservableObject {
             deviceLoadFailed = true
             statusText = L10n.f("读取音频设备失败：%@", "Failed to load audio devices: %@", String(describing: error))
         }
+        let bundleInstalled = DriverInstaller.isBundleInstalled
+        if isDriverBundleInstalled != bundleInstalled {
+            isDriverBundleInstalled = bundleInstalled
+        }
         refreshMacMics()
         reconcileDriverStatusAfterDeviceRefresh()
     }
 
     func reconcileDriverStatusAfterDeviceRefresh() {
+        let bundleInstalled = DriverInstaller.isBundleInstalled
+        if isDriverBundleInstalled != bundleInstalled {
+            isDriverBundleInstalled = bundleInstalled
+        }
         if isVirtualMicAvailable {
             driverRecoveryTask?.cancel()
             driverRecoveryTask = nil
@@ -1622,6 +1577,10 @@ final class AppModel: ObservableObject {
             : L10n.t("无可用虚拟麦克风", "No virtual microphone available")
     }
 
+    func promptShortcut(previous: ShortcutDefinition?, globalWake: Bool) -> ShortcutDefinition? {
+        promptShortcutSafely(previous: previous, globalWake: globalWake)
+    }
+
     private func promptShortcutSafely(previous: ShortcutDefinition?, globalWake: Bool) -> ShortcutDefinition? {
         guard canCaptureShortcut else { return nil }
         if isSessionActive {
@@ -1802,14 +1761,6 @@ final class AppModel: ObservableObject {
         syncWakeShortcutState(reloadHelper: true)
     }
 
-    func promptCustomWakeShortcut() {
-        guard canCaptureShortcut else { return }
-        if let value = promptShortcutSafely(previous: keyboardSettings.wakeDefinition(), globalWake: true) {
-            keyboardSettings.saveWakeDefinition(value)
-        }
-        syncWakeShortcutState(reloadHelper: true)
-    }
-
     func selectInputKey(at index: Int) {
         let choices = InputShortcut.choices
         if index == choices.count {
@@ -1820,16 +1771,6 @@ final class AppModel: ObservableObject {
             keyboardSettings.saveInput(selection: index, choices: choices)
         }
         inputSelectionIndex = keyboardSettings.inputSelection(choices: choices)
-        chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
-        syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
-    }
-
-    func promptCustomInputShortcut() {
-        guard canCaptureShortcut else { return }
-        if let value = promptShortcutSafely(previous: keyboardSettings.inputDefinition(), globalWake: false) {
-            keyboardSettings.saveInputDefinition(value)
-        }
-        inputSelectionIndex = keyboardSettings.inputSelection(choices: InputShortcut.choices)
         chosenInputShortcut = keyboardSettings.inputDefinition().systemShortcut
         syncWakeShortcutState(reloadHelper: keyboardSettings.isWakeFollowingInput)
     }
@@ -1851,12 +1792,6 @@ final class AppModel: ObservableObject {
         if reloadHelper {
             reloadHelperConfiguration()
         }
-    }
-
-    func selectVoiceMode(at index: Int) {
-        voiceModeIndex = 1
-        UserDefaults.standard.set(true, forKey: "remoteHybridGesture")
-        _ = voice.setRemoteGesture(.hybrid)
     }
 
     func updateCustomShortcutTitles() {
@@ -2113,7 +2048,7 @@ final class AppModel: ObservableObject {
         try? sendHelperCommand(["type": "scan_remote", "duration": duration])
     }
 
-    func disconnect() {
+    private func performDisconnectTeardown() {
         pendingMappedVoiceToggleEarlyStart = false
         cancelDelayedPreWake()
         pendingDelayedStartSound = false
@@ -2122,13 +2057,23 @@ final class AppModel: ObservableObject {
         if let adapter = snapAdapter { Task { await adapter.helperDisconnected() } }
         snapAdapter = nil
         voice.cancel()
+        recordingRemoteUUID = nil
         cancelColdStartVoiceWake(disableEscapeCancel: true)
         voice.setReady(false)
         releaseHeldInputShortcut()
         _ = audioRouter.endSession()
         currentAudioSource = nil
         stopBtleLogRecoveryForTeardown()
+    }
+
+    func disconnect() {
+        performDisconnectTeardown()
         bridge.stop()
+    }
+
+    func disconnectSynchronously() {
+        performDisconnectTeardown()
+        bridge.stopSynchronously()
     }
 
     func shutdown() {
@@ -2149,6 +2094,8 @@ final class AppModel: ObservableObject {
             btleProfileCheckTask = nil
             isCheckingBtleProfile = false
             btlePrivateDataRedacted = false
+            btleRecoveryStateVersion &+= 1
+            btleRecoveryAllowsActive = false
             btleLogRecovery.clearRedactedLatch()
             btleLogRecovery.stop(reasonState: .disabled)
             btleLogRecoveryState = .disabled
@@ -2325,24 +2272,32 @@ final class AppModel: ObservableObject {
         btleLogRecovery.updateTargets(targets)
 
         guard btleLogRecoveryEnabled else {
+            btleRecoveryStateVersion &+= 1
+            btleRecoveryAllowsActive = false
             btleLogRecovery.stop(reasonState: .disabled)
             btleLogRecoveryState = .disabled
             return
         }
 
         if btlePrivateDataRedacted {
+            btleRecoveryStateVersion &+= 1
+            btleRecoveryAllowsActive = false
             btleLogRecovery.stop(reasonState: .pausedPrivateDataRedacted)
             btleLogRecoveryState = .pausedPrivateDataRedacted
             return
         }
 
         guard btleProfileStatus == .installed else {
+            btleRecoveryStateVersion &+= 1
+            btleRecoveryAllowsActive = false
             btleLogRecovery.stop(reasonState: .waitingForProfile)
             btleLogRecoveryState = .waitingForProfile
             return
         }
 
         guard !targets.isEmpty else {
+            btleRecoveryStateVersion &+= 1
+            btleRecoveryAllowsActive = false
             btleLogRecovery.stop(reasonState: .waitingForRemote)
             btleLogRecoveryState = .waitingForRemote
             return
@@ -2350,11 +2305,15 @@ final class AppModel: ObservableObject {
 
         let anyNeedsRecovery = targets.contains { !$0.nativeSingleKeyConfirmed }
         if !anyNeedsRecovery {
+            btleRecoveryStateVersion &+= 1
+            btleRecoveryAllowsActive = false
             btleLogRecovery.stop(reasonState: .disabled)
             btleLogRecoveryState = .disabled
             return
         }
 
+        btleRecoveryStateVersion &+= 1
+        btleRecoveryAllowsActive = true
         btleLogRecovery.start(profileStatus: btleProfileStatus)
     }
 
@@ -2362,9 +2321,10 @@ final class AppModel: ObservableObject {
         btleProfileCheckTask?.cancel()
         btleProfileCheckTask = nil
         isCheckingBtleProfile = false
-        bleConnected = false
         clearAllRemotes()
         recentButtonEvents.removeAll()
+        btleRecoveryStateVersion &+= 1
+        btleRecoveryAllowsActive = false
         btleLogRecovery.stop(reasonState: .disabled)
         // Drain pending async work on BTLEServerLogRecovery's serial queue so teardown is deterministic
         // and no background queue block retains the final reference during deallocation.
@@ -2373,19 +2333,7 @@ final class AppModel: ObservableObject {
     }
 
     var isKnownShortReportBatch: Bool {
-        if remoteRequiresBtleLogRecovery {
-            return true
-        }
-        if let variant = remoteVariant?.lowercased(),
-           variant == "g9n9n_jieli_011b"
-            || variant == "g9n9n_short_26_7"
-            || variant == "g9n9n_short_26_0" {
-            return true
-        }
-        if remoteHIDVersion == 0x011B {
-            return true
-        }
-        return false
+        activeOrFallbackRemoteInfo.isKnownShortReportBatch
     }
 
     var shouldShowBtleLogRecoveryCard: Bool {
@@ -2522,7 +2470,7 @@ final class AppModel: ObservableObject {
     }
 
     func selectActiveRemote(_ uuid: UUID) {
-        guard !isRecording, remotesByUUID[uuid] != nil else { return }
+        guard !isVoiceActive(), remotesByUUID[uuid] != nil else { return }
         guard activeRemoteUUID != uuid else { return }
         activeRemoteUUID = uuid
         syncPublishedStateFromActiveRemote()
@@ -2539,7 +2487,6 @@ final class AppModel: ObservableObject {
         }
         if let activeUUID = activeRemoteUUID, let info = remotesByUUID[activeUUID] {
             connectedPeripheralUUID = info.isSyntheticFallback ? nil : info.uuid
-            bleConnected = info.bleConnected
             hidConnected = info.hidConnected
             voiceChannelReady = info.voiceChannelReady
             remoteBatteryLevel = info.batteryLevel
@@ -2558,7 +2505,6 @@ final class AppModel: ObservableObject {
             voice.setReady(info.voiceChannelReady)
         } else {
             connectedPeripheralUUID = nil
-            bleConnected = false
             hidConnected = false
             voiceChannelReady = false
             remoteBatteryLevel = nil
@@ -2583,19 +2529,9 @@ final class AppModel: ObservableObject {
         remotesByUUID.removeAll()
         remoteOrder.removeAll()
         activeRemoteUUID = nil
+        recordingRemoteUUID = nil
         connectedRemotes = []
         clearRemoteMetadata(keepPeripheralUUID: false)
-    }
-
-    private func applyRemoteMetadata(from message: [String: Any]) {
-        let uuid = resolveRemoteUUID(from: message)
-        mutateRemote(uuid: uuid) { info in
-            applyMetadataFields(from: message, to: &info)
-        }
-        if activeRemoteUUID == nil {
-            activeRemoteUUID = uuid
-        }
-        syncPublishedStateFromActiveRemote()
     }
 
     private func clearRemoteMetadata(keepPeripheralUUID: Bool) {
@@ -2670,6 +2606,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func pruneRecentButtonEvents(now: TimeInterval) {
+        let window = Self.crossSourceDedupWindowSeconds
+        recentButtonEvents = recentButtonEvents.filter { (now - $0.value.timestamp) < window }
+    }
+
     func handleButtonDown(_ buttonID: String, source: ButtonEventSource, peripheralUUID: UUID? = nil) {
         let upper = buttonID.uppercased()
         guard !upper.isEmpty else { return }
@@ -2702,6 +2643,7 @@ final class AppModel: ObservableObject {
         }
 
         let now = clock()
+        pruneRecentButtonEvents(now: now)
         let dedupUUID = peripheralUUID ?? connectedPeripheralUUID
         let key = ButtonDedupKey(buttonID: upper, isDown: true, peripheralUUID: dedupUUID)
         if let previous = recentButtonEvents[key],
@@ -2732,6 +2674,7 @@ final class AppModel: ObservableObject {
         guard !upper.isEmpty else { return }
 
         let now = clock()
+        pruneRecentButtonEvents(now: now)
         let dedupUUID = peripheralUUID ?? connectedPeripheralUUID
         let key = ButtonDedupKey(buttonID: upper, isDown: false, peripheralUUID: dedupUUID)
         if let previous = recentButtonEvents[key],
@@ -2755,6 +2698,9 @@ final class AppModel: ObservableObject {
     }
 
     func applyMappings(_ newMappings: ButtonMappings) throws {
+        guard !isVoiceActive() else {
+            throw MappingError.recordingInProgress
+        }
         let profile = activeMappingProfile
         try mappingStore.save(newMappings, profile: profile)
         loadedMappingProfile = profile
@@ -2770,71 +2716,53 @@ final class AppModel: ObservableObject {
         }
         let source = currentEncoded ?? UserDefaults.standard.string(forKey: snapShortcutKey)
         let previous = source.flatMap(ShortcutDefinition.init(encoded:))
-        guard let selected = promptShortcutSafely(previous: previous, globalWake: false),
-              SnapNoteCoordinator.validShortcut(selected.encoded) else {
+        guard let selected = promptShortcutSafely(previous: previous, globalWake: false) else {
+            return nil
+        }
+        guard SnapNoteCoordinator.validShortcut(selected.encoded) else {
             statusText = L10n.t("新建快捷键需包含修饰键", "Shortcut must include a modifier key")
             return nil
         }
         return selected.encoded
     }
 
+    private static func ensureHTTPSchemeIfNeeded(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("://") {
+            return trimmed
+        }
+        return "http://" + trimmed
+    }
+
     static func normalizeMCPEndpoint(
         _ raw: String,
         fallbackPort: Int? = nil
-    ) -> (endpoint: String, port: Int, url: URL)? {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else {
+    ) -> (endpoint: String, port: Int?, url: URL)? {
+        let candidate = ensureHTTPSchemeIfNeeded(raw)
+        guard !candidate.isEmpty,
+              let url = try? SnapNoteLocalTransport.normalizeEndpoint(candidate, fallbackPort: fallbackPort) else {
             return nil
         }
-        if !trimmed.lowercased().hasPrefix("http://") && !trimmed.lowercased().hasPrefix("https://") {
-            trimmed = "http://" + trimmed
-        }
-        guard var components = URLComponents(string: trimmed),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty else {
-            return nil
-        }
-        let resolvedPort = components.port ?? fallbackPort ?? defaultSnapNotePort
-        guard (1...65535).contains(resolvedPort) else { return nil }
-        components.port = resolvedPort
-        if components.path.isEmpty || components.path == "/" {
-            components.path = "/snapnote/data-source/mcp"
-        }
-        guard let url = components.url else { return nil }
-        return (endpoint: url.absoluteString, port: resolvedPort, url: url)
+        let port = URLComponents(url: url, resolvingAgainstBaseURL: false)?.port
+        return (endpoint: url.absoluteString, port: port, url: url)
     }
 
     static func applyingPort(_ portString: String, to endpointString: String) -> String? {
         let trimmedPort = portString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let port = Int(trimmedPort), (1...65535).contains(port) else { return nil }
-        var base = endpointString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if base.isEmpty {
-            base = defaultSnapNoteEndpoint
-        } else if !base.lowercased().hasPrefix("http://") && !base.lowercased().hasPrefix("https://") {
-            base = "http://" + base
-        }
-        guard var components = URLComponents(string: base),
-              let host = components.host, !host.isEmpty else {
+        let trimmedEndpoint = endpointString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = trimmedEndpoint.isEmpty ? defaultSnapNoteEndpoint : ensureHTTPSchemeIfNeeded(trimmedEndpoint)
+        guard (try? SnapNoteLocalTransport.normalizeEndpoint(candidate)) != nil else {
             return nil
         }
-        components.port = port
-        if components.path.isEmpty || components.path == "/" {
-            components.path = "/snapnote/data-source/mcp"
-        }
-        return components.url?.absoluteString
+        return SnapNoteLocalTransport.replacingPort(in: candidate, with: port)
     }
 
     static func extractPortString(from endpointString: String) -> String? {
-        var candidate = endpointString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !candidate.lowercased().hasPrefix("http://") && !candidate.lowercased().hasPrefix("https://") {
-            candidate = "http://" + candidate
-        }
-        guard let components = URLComponents(string: candidate),
-              let port = components.port,
-              (1...65535).contains(port) else {
+        let candidate = ensureHTTPSchemeIfNeeded(endpointString)
+        guard !candidate.isEmpty,
+              let port = SnapNoteLocalTransport.extractPort(from: candidate) else {
             return nil
         }
         return String(port)
@@ -2842,16 +2770,6 @@ final class AppModel: ObservableObject {
 
     func openSnapNoteWebsite() {
         openExternalURL(Self.snapNoteWebsiteURL)
-    }
-
-    func selectQuickNoteProvider(_ provider: QuickNoteProvider) {
-        guard canCaptureShortcut else {
-            statusText = L10n.t("收音中，无法修改", "Cannot edit while recording")
-            return
-        }
-        guard quickNoteProvider != provider else { return }
-        quickNoteProvider = provider
-        UserDefaults.standard.set(provider.rawValue, forKey: quickNoteProviderKey)
     }
 
     @discardableResult
@@ -2883,37 +2801,56 @@ final class AppModel: ObservableObject {
             return true
 
         case .snapNote:
-            let portCandidate = (mcpPort ?? snapNoteMCPPort).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let parsedPort = Int(portCandidate), (1...65535).contains(parsedPort) else {
-                statusText = L10n.t("端口号无效（需为 1–65535）", "Invalid port number (must be 1–65535)")
+            // Validate shortcut, port, and endpoint URL BEFORE touching Keychain or UserDefaults.
+            guard let encoded = shortcutEncoded,
+                  SnapNoteCoordinator.validShortcut(encoded) else {
+                statusText = L10n.t("新建快捷键需包含修饰键", "Shortcut must include a modifier key")
                 return false
             }
-            let rawEndpoint = mcpEndpoint ?? snapNoteMCPEndpoint
-            let endpointWithPort = Self.applyingPort(String(parsedPort), to: rawEndpoint) ?? rawEndpoint
-            guard let normalized = Self.normalizeMCPEndpoint(endpointWithPort, fallbackPort: parsedPort) else {
-                statusText = L10n.t("MCP 地址无效，请检查格式", "Invalid MCP URL format")
-                return false
+
+            let rawEndpoint = (mcpEndpoint ?? snapNoteMCPEndpoint).trimmingCharacters(in: .whitespacesAndNewlines)
+            let explicitPortText = mcpPort?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized: (endpoint: String, port: Int?, url: URL)
+
+            if let explicitPortText, !explicitPortText.isEmpty {
+                guard let parsedPort = Int(explicitPortText), (1...65535).contains(parsedPort) else {
+                    statusText = L10n.t("端口号无效（需为 1–65535）", "Invalid port number (must be 1–65535)")
+                    return false
+                }
+                guard let withPort = Self.applyingPort(String(parsedPort), to: rawEndpoint),
+                      let result = Self.normalizeMCPEndpoint(withPort, fallbackPort: parsedPort) else {
+                    statusText = L10n.t("MCP 地址无效，请检查格式", "Invalid MCP URL format")
+                    return false
+                }
+                normalized = result
+            } else {
+                guard let result = Self.normalizeMCPEndpoint(rawEndpoint) else {
+                    statusText = L10n.t("MCP 地址无效，请检查格式", "Invalid MCP URL format")
+                    return false
+                }
+                normalized = result
             }
+
             do {
                 if !token.isEmpty {
                     try snapTokenStore.save(token)
                     hasSnapNoteToken = true
                 }
-                guard let encoded = shortcutEncoded,
-                      SnapNoteCoordinator.validShortcut(encoded) else {
-                    statusText = L10n.t("新建快捷键需包含修饰键", "Shortcut must include a modifier key")
-                    return false
-                }
                 UserDefaults.standard.set(provider.rawValue, forKey: quickNoteProviderKey)
                 UserDefaults.standard.set(encoded, forKey: snapShortcutKey)
                 UserDefaults.standard.set(resolvedTag, forKey: snapTagKey)
                 UserDefaults.standard.set(normalized.endpoint, forKey: snapNoteMCPEndpointKey)
-                UserDefaults.standard.set(normalized.port, forKey: snapNoteMCPPortKey)
+                if let resolvedPort = normalized.port {
+                    UserDefaults.standard.set(resolvedPort, forKey: snapNoteMCPPortKey)
+                    snapNoteMCPPort = String(resolvedPort)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: snapNoteMCPPortKey)
+                    snapNoteMCPPort = ""
+                }
                 quickNoteProvider = provider
                 snapNoteShortcut = encoded
                 snapNoteTagName = resolvedTag
                 snapNoteMCPEndpoint = normalized.endpoint
-                snapNoteMCPPort = String(normalized.port)
                 statusText = L10n.t("已保存", "Saved")
                 return true
             } catch {
@@ -2921,22 +2858,6 @@ final class AppModel: ObservableObject {
                 return false
             }
         }
-    }
-
-    @discardableResult
-    func saveSnapNoteConfiguration(
-        token: String,
-        shortcutEncoded: String?,
-        tagName: String? = nil
-    ) -> Bool {
-        saveQuickNoteConfiguration(
-            provider: .snapNote,
-            tagName: tagName ?? snapNoteTagName,
-            token: token,
-            shortcutEncoded: shortcutEncoded,
-            mcpEndpoint: snapNoteMCPEndpoint,
-            mcpPort: snapNoteMCPPort
-        )
     }
 
     func createSnapNote() {
@@ -3025,11 +2946,14 @@ final class AppModel: ObservableObject {
         let startingNewSession = !isVoiceActive()
         if startingNewSession {
             cancelDelayedPreWake()
+            recordingRemoteUUID = activeRemoteUUID
         }
         voice.press(.remote)
         voice.releaseShortTap(.remote)
         if startingNewSession, case .starting = voice.phase {
             pendingMappedVoiceToggleEarlyStart = true
+        } else if !isVoiceActive() {
+            recordingRemoteUUID = nil
         }
         syncVoicePhase()
     }
@@ -3048,6 +2972,7 @@ final class AppModel: ObservableObject {
                 SoundCuePlayer.shared.play(.cancel, theme: recordingSoundTheme)
             }
             voice.cancelWithoutSubmitting()
+            recordingRemoteUUID = nil
             syncVoicePhase()
         }
         pendingDelayedStartSound = false
@@ -3077,10 +3002,17 @@ final class AppModel: ObservableObject {
     func handleHelperMessage(_ message: [String: Any]) {
         let messageType = message["type"] as? String
         if messageType == "audio_frame" {
-            guard message["sampleRate"] as? Int == 16_000,
-                  let encoded = message["pcmBase64"] as? String,
-                  let pcm = Data(base64Encoded: encoded),
-                  !pcm.isEmpty else { return }
+            guard message["sampleRate"] as? Int == 16_000 else { return }
+            let pcm: Data
+            if let predecoded = message["_pcmData"] as? Data {
+                pcm = predecoded
+            } else if let encoded = message["pcmBase64"] as? String,
+                      let decoded = Data(base64Encoded: encoded) {
+                pcm = decoded
+            } else {
+                return
+            }
+            guard !pcm.isEmpty else { return }
             let accepted = audioRouter.receiveRemotePCM(pcm)
             if accepted {
                 cancelDelayedPreWake()
@@ -3179,10 +3111,14 @@ final class AppModel: ObservableObject {
                 pendingColdStartVoiceWake = false
                 if !isVoiceActive() && snapTask == nil {
                     cancelDelayedPreWake()
-                    coldStartAutoTriggeredAt = ProcessInfo.processInfo.systemUptime
+                    coldStartAutoTriggeredAt = clock()
+                    recordingRemoteUUID = activeRemoteUUID
                     voice.press(.remote)
                     if !stillHeld {
                         voice.release(.remote)
+                    }
+                    if !isVoiceActive() {
+                        recordingRemoteUUID = nil
                     }
                 } else {
                     coldStartVoiceButtonHeld = false
@@ -3282,7 +3218,9 @@ final class AppModel: ObservableObject {
             }
         case "ble_disconnected":
             let targetUUID = parseUUID(from: message["peripheralUuid"]) ?? activeRemoteUUID
-            let wasActive = (targetUUID == nil || targetUUID == activeRemoteUUID)
+            let wasActiveOrRecording = (targetUUID == nil)
+                || (targetUUID == activeRemoteUUID)
+                || (targetUUID == recordingRemoteUUID)
             if let uuid = targetUUID, var info = remotesByUUID[uuid] {
                 info.bleConnected = false
                 info.voiceChannelReady = false
@@ -3290,20 +3228,25 @@ final class AppModel: ObservableObject {
                 if !info.hidConnected {
                     remotesByUUID.removeValue(forKey: uuid)
                     remoteOrder.removeAll { $0 == uuid }
+                    recentButtonEvents = recentButtonEvents.filter { $0.key.peripheralUUID != uuid }
                 } else {
                     remotesByUUID[uuid] = info
                 }
             }
-            if wasActive {
+            if wasActiveOrRecording {
                 if let replacement = pickBestActiveRemoteUUID(),
                    remotesByUUID[replacement]?.voiceChannelReady == true {
                     if isVoiceActive() {
                         cancelDelayedPreWake()
-                        voice.setReady(false)
+                        voice.cancel()
+                        recordingRemoteUUID = nil
                     }
                     activeRemoteUUID = replacement
                 } else {
                     cancelDelayedPreWake()
+                    if targetUUID == recordingRemoteUUID {
+                        recordingRemoteUUID = nil
+                    }
                 }
             }
             syncPublishedStateFromActiveRemote()
@@ -3321,6 +3264,10 @@ final class AppModel: ObservableObject {
         case "bluetooth_off":
             cancelDelayedPreWake()
             cancelColdStartVoiceWake(disableEscapeCancel: true)
+            if isVoiceActive() {
+                voice.cancel()
+                recordingRemoteUUID = nil
+            }
             for uuid in Array(remotesByUUID.keys) {
                 guard var info = remotesByUUID[uuid] else { continue }
                 info.bleConnected = false
@@ -3329,6 +3276,7 @@ final class AppModel: ObservableObject {
                 if !info.hidConnected {
                     remotesByUUID.removeValue(forKey: uuid)
                     remoteOrder.removeAll { $0 == uuid }
+                    recentButtonEvents = recentButtonEvents.filter { $0.key.peripheralUUID != uuid }
                 } else {
                     remotesByUUID[uuid] = info
                 }
@@ -3342,6 +3290,12 @@ final class AppModel: ObservableObject {
         case "hid_disconnected":
             let explicitUUID = parseUUID(from: message["peripheralUuid"])
             let targetUUID = explicitUUID ?? activeRemoteUUID
+            let wasActiveOrRecording = (targetUUID == nil)
+                || (targetUUID == activeRemoteUUID)
+                || (targetUUID == recordingRemoteUUID)
+            if let uuid = targetUUID {
+                recentButtonEvents = recentButtonEvents.filter { $0.key.peripheralUUID != uuid }
+            }
             if let uuid = targetUUID, var info = remotesByUUID[uuid] {
                 info.hidConnected = false
                 info.voiceChannelReady = false
@@ -3367,18 +3321,13 @@ final class AppModel: ObservableObject {
             } else if explicitUUID == nil {
                 clearAllRemotes()
             }
-            if let uuid = targetUUID, activeRemoteUUID == uuid {
-                if let healthy = remoteOrder
-                    .compactMap({ remotesByUUID[$0] })
-                    .first(where: { $0.uuid != uuid && ($0.hidConnected || $0.voiceChannelReady) }) {
-                    activeRemoteUUID = healthy.uuid
-                } else if remotesByUUID[uuid] == nil {
-                    activeRemoteUUID = pickBestActiveRemoteUUID()
-                }
-            }
             let anyRemainingHIDOrVoice = remotesByUUID.values.contains { $0.hidConnected || $0.voiceChannelReady }
             if !anyRemainingHIDOrVoice {
                 cancelDelayedPreWake()
+                if isVoiceActive() {
+                    voice.cancel()
+                    recordingRemoteUUID = nil
+                }
                 buttonDispatcher.deviceDisconnected()
                 cancelColdStartVoiceWake(disableEscapeCancel: true)
                 lastPressedButtonID = nil
@@ -3391,6 +3340,25 @@ final class AppModel: ObservableObject {
                 reconcileBtleLogRecovery()
                 statusText = L10n.t("遥控器已断开", "Remote disconnected")
             } else {
+                if wasActiveOrRecording {
+                    cancelDelayedPreWake()
+                    cancelColdStartVoiceWake(disableEscapeCancel: true)
+                    if isVoiceActive() {
+                        voice.cancel()
+                        recordingRemoteUUID = nil
+                    }
+                    buttonDispatcher.deviceDisconnected()
+                    lastPressedButtonID = nil
+                }
+                if let uuid = targetUUID, activeRemoteUUID == uuid {
+                    if let healthy = remoteOrder
+                        .compactMap({ remotesByUUID[$0] })
+                        .first(where: { $0.uuid != uuid && ($0.hidConnected || $0.voiceChannelReady) }) {
+                        activeRemoteUUID = healthy.uuid
+                    } else if remotesByUUID[uuid] == nil {
+                        activeRemoteUUID = pickBestActiveRemoteUUID()
+                    }
+                }
                 syncPublishedStateFromActiveRemote()
                 reconcileBtleLogRecovery()
             }
@@ -3421,6 +3389,12 @@ final class AppModel: ObservableObject {
             }
         case "voice_press":
             let eventUUID = parseUUID(from: message["peripheralUuid"])
+            if isVoiceActive(),
+               let recUUID = recordingRemoteUUID,
+               let eventUUID,
+               eventUUID != recUUID {
+                return
+            }
             if let uuid = eventUUID,
                remotesByUUID[uuid] != nil,
                activeRemoteUUID != uuid,
@@ -3440,7 +3414,7 @@ final class AppModel: ObservableObject {
                 armColdStartVoiceWake(buttonHeld: !pendingColdStartVoiceWake)
                 return
             }
-            if let t = coldStartAutoTriggeredAt, ProcessInfo.processInfo.systemUptime - t < 0.35 {
+            if let t = coldStartAutoTriggeredAt, clock() - t < 0.35 {
                 coldStartAutoTriggeredAt = nil
                 if !coldStartVoiceButtonHeld {
                     ignoringColdStartEchoRelease = true
@@ -3448,18 +3422,31 @@ final class AppModel: ObservableObject {
                 }
             }
             cancelColdStartVoiceWake()
+            let startingFromIdle: Bool
             if case .idle = voice.phase {
+                startingFromIdle = true
                 cancelDelayedPreWake()
                 if (message["reason"] as? NSNumber)?.intValue == 3 {
                     awaitingDelayedVoiceButtonOutcome = true
                 }
+                recordingRemoteUUID = eventUUID ?? activeRemoteUUID
             } else {
+                startingFromIdle = false
                 cancelDelayedPreWake()
             }
             voice.press(.remote)
+            if startingFromIdle && !isVoiceActive() {
+                recordingRemoteUUID = nil
+            }
             syncVoicePhase()
         case "voice_release":
             let eventUUID = parseUUID(from: message["peripheralUuid"])
+            if isVoiceActive(),
+               let recUUID = recordingRemoteUUID,
+               let eventUUID,
+               eventUUID != recUUID {
+                return
+            }
             if !isPhysicalVoiceKeyMappedToVoice && !coldStartVoiceButtonHeld {
                 handleButtonUp("09", source: .atvv, peripheralUUID: eventUUID)
                 return
@@ -3579,21 +3566,36 @@ final class AppModel: ObservableObject {
             statusText = permissionTitle(for: perm)
             connectionPhase = .permissionRequired(perm)
         case "device_error", "device_not_found":
-            if let uuid = parseUUID(from: message["peripheralUuid"]),
-               var info = remotesByUUID[uuid] {
+            let targetUUID = parseUUID(from: message["peripheralUuid"]) ?? activeRemoteUUID
+            if let uuid = targetUUID, var info = remotesByUUID[uuid] {
                 info.voiceChannelReady = false
                 remotesByUUID[uuid] = info
-                if let healthy = remotesByUUID.values.first(where: { $0.uuid != uuid && $0.voiceChannelReady }) {
-                    if activeRemoteUUID == uuid {
-                        activeRemoteUUID = healthy.uuid
-                    }
-                    syncPublishedStateFromActiveRemote()
-                    syncVoicePhase()
-                    return
+                if uuid == recordingRemoteUUID && isVoiceActive() {
+                    cancelDelayedPreWake()
+                    voice.cancel()
+                    recordingRemoteUUID = nil
                 }
             }
+            if let best = pickBestActiveRemoteUUID(),
+               best != targetUUID,
+               remotesByUUID[best]?.voiceChannelReady == true {
+                if activeRemoteUUID == targetUUID || activeRemoteUUID == nil {
+                    activeRemoteUUID = best
+                }
+                syncPublishedStateFromActiveRemote()
+                reconcileBtleLogRecovery()
+                syncVoicePhase()
+                return
+            }
+            if activeRemoteUUID == targetUUID,
+               let best = pickBestActiveRemoteUUID() {
+                activeRemoteUUID = best
+            }
+            syncPublishedStateFromActiveRemote()
+            reconcileBtleLogRecovery()
             voice.setReady(false)
             voiceChannelReady = false
+            recordingRemoteUUID = nil
             let errMsg: String
             if let raw = message["message"] as? String, !raw.isEmpty {
                 errMsg = Self.localizedHelperMessage(raw, isError: true)
@@ -3653,6 +3655,7 @@ final class AppModel: ObservableObject {
         case .idle:
             pendingMappedVoiceToggleEarlyStart = false
             cancelDelayedPreWake()
+            recordingRemoteUUID = nil
             nextIsRecording = false
             if recordingFrames != 0 {
                 recordingFrames = 0
@@ -3705,42 +3708,67 @@ final class AppModel: ObservableObject {
 
     private func startInputAppWatchdog() {
         guard inputAppWatchdog == nil else { return }
+        inputAppWatchdogGeneration &+= 1
+        let generation = inputAppWatchdogGeneration
         inputAppObservedActive = false
         inputAppInactiveSamples = 0
+        inputAppWatchdogCheckInFlight = false
         inputAppWatchdog = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
                 guard let self else { timer.invalidate(); return }
+                guard self.inputAppWatchdogGeneration == generation else { return }
                 guard case .recording = self.voice.phase else {
                     self.stopInputAppWatchdog()
                     return
                 }
-                guard self.selectedDeviceUID != nil else { return }
-                guard let active = self.isTargetInputAppCapturing() else {
-                    self.inputAppInactiveSamples = 0
+                guard let uid = self.selectedDeviceUID else { return }
+                if let customCheck = self.customTargetCapturingCheck {
+                    self.processInputAppWatchdogSample(customCheck())
                     return
                 }
-                if active {
-                    self.inputAppObservedActive = true
-                    self.inputAppInactiveSamples = 0
-                    return
-                }
-                if self.inputAppObservedActive {
-                    self.inputAppInactiveSamples += 1
-                    guard self.inputAppInactiveSamples >= 3 else { return }
-                    self.voice.cancelWithoutSubmitting()
-                    self.stopInputAppWatchdog()
-                    self.statusText = L10n.t("输入软件已结束，收音已停止", "Dictation app stopped — recording ended")
-                    self.syncVoicePhase()
+                guard !self.inputAppWatchdogCheckInFlight else { return }
+                self.inputAppWatchdogCheckInFlight = true
+                Task.detached(priority: .utility) {
+                    let active = InputApplicationAudioMonitor.isVokieCapturing(deviceUID: uid)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.inputAppWatchdogCheckInFlight = false
+                        guard self.inputAppWatchdogGeneration == generation,
+                              case .recording = self.voice.phase else { return }
+                        self.processInputAppWatchdogSample(active)
+                    }
                 }
             }
         }
     }
 
+    private func processInputAppWatchdogSample(_ active: Bool?) {
+        guard let active else {
+            inputAppInactiveSamples = 0
+            return
+        }
+        if active {
+            inputAppObservedActive = true
+            inputAppInactiveSamples = 0
+            return
+        }
+        if inputAppObservedActive {
+            inputAppInactiveSamples += 1
+            guard inputAppInactiveSamples >= 3 else { return }
+            voice.cancelWithoutSubmitting()
+            stopInputAppWatchdog()
+            statusText = L10n.t("输入软件已结束，收音已停止", "Dictation app stopped — recording ended")
+            syncVoicePhase()
+        }
+    }
+
     private func stopInputAppWatchdog() {
+        inputAppWatchdogGeneration &+= 1
         inputAppWatchdog?.invalidate()
         inputAppWatchdog = nil
         inputAppObservedActive = false
         inputAppInactiveSamples = 0
+        inputAppWatchdogCheckInFlight = false
     }
 
     static func localizedDescription(for error: MacMicrophoneError) -> String {
@@ -3896,6 +3924,15 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPermissionStateOnAppActive() {
+        let serviceStatus = SMAppService.mainApp.status
+        let nextLaunchAtLogin = (serviceStatus == .enabled)
+        let nextRequiresApproval = (serviceStatus == .requiresApproval)
+        if launchAtLogin != nextLaunchAtLogin {
+            launchAtLogin = nextLaunchAtLogin
+        }
+        if loginItemRequiresApproval != nextRequiresApproval {
+            loginItemRequiresApproval = nextRequiresApproval
+        }
         if btleLogRecoveryEnabled {
             refreshBluetoothLoggingProfileStatus()
         }
@@ -3988,12 +4025,16 @@ final class AppModel: ObservableObject {
     }
 
     private static var fallbackPlistDictionary: [String: Any]? = {
+        #if DEBUG
         let plistURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Native/Info.plist")
         return NSDictionary(contentsOf: plistURL) as? [String: Any]
+        #else
+        return nil
+        #endif
     }()
 
     var appVersionString: String {

@@ -95,15 +95,6 @@ do {
     expect(SystemShortcut(modifiers: [.leftControl, .leftControl], key: nil) == nil, "duplicate modifiers invalid")
     expect(SystemShortcut(modifiers: [.leftControl], key: 0x3B) == nil, "modifier as main key invalid")
 }
-// Synthetic and repeat events cannot recursively trigger a physical shortcut.
-do {
-    var gate = PhysicalTriggerGate()
-    expect(gate.receive(keyCode: 0x3B, configuredKey: 0x3B, isDown: true, isSynthetic: true, isRepeat: false) == nil, "synthetic ignored")
-    expect(gate.receive(keyCode: 0x3E, configuredKey: 0x3B, isDown: true, isSynthetic: false, isRepeat: false) == nil, "right control ignored")
-    expect(gate.receive(keyCode: 0x3B, configuredKey: 0x3B, isDown: true, isSynthetic: false, isRepeat: false) == .down, "physical down")
-    expect(gate.receive(keyCode: 0x3B, configuredKey: 0x3B, isDown: true, isSynthetic: false, isRepeat: true) == nil, "autorepeat ignored")
-    expect(gate.receive(keyCode: 0x3B, configuredKey: 0x3B, isDown: false, isSynthetic: false, isRepeat: false) == .up, "physical up")
-}
 // Relay: remote starts only after audio ready; physical passthrough never doubles.
 do {
     var voice = VoiceSession(); var relay = ShortcutRelay()
@@ -241,6 +232,43 @@ do {
     _ = toggleRelay.handle([.begin(id9)], origin: .remote)
     _ = toggleRelay.audioReady(id9)
     expect(toggleRelay.cancelAndRelease(id9).isEmpty, "toggle cancelAndRelease emits nothing")
+
+    // Cross-origin .hold stop: .remote start -> audioReady (.holdDown) -> .keyboardDelivered stop MUST still emit .holdUp.
+    var crossRelay = ShortcutRelay(deliveryMode: .hold)
+    let id10 = UUID()
+    expect(crossRelay.handle([.begin(id10)], origin: .remote) == [.capture(.begin(id10))], "cross-origin hold begin")
+    expect(crossRelay.audioReady(id10) == [.holdDown(id10)], "cross-origin hold down")
+    expect(crossRelay.handle([.end(id10)], origin: .keyboardDelivered) == [.capture(.end(id10)), .holdUp(id10)], "cross-origin keyboardDelivered end releases held key")
+
+    // Mid-session deliveryMode change (.hold -> .toggle) still emits .holdUp on end, cancelAndRelease, and failed.
+    var switchedRelay = ShortcutRelay(deliveryMode: .hold)
+    let id11 = UUID()
+    _ = switchedRelay.handle([.begin(id11)], origin: .remote)
+    expect(switchedRelay.audioReady(id11) == [.holdDown(id11)], "mid-session hold down before switch")
+    switchedRelay.deliveryMode = .toggle
+    expect(switchedRelay.handle([.end(id11)], origin: .remote) == [.capture(.end(id11)), .holdUp(id11)], "mid-session switch to toggle still releases held key on end")
+
+    switchedRelay.deliveryMode = .hold
+    let id12 = UUID()
+    _ = switchedRelay.handle([.begin(id12)], origin: .remote)
+    _ = switchedRelay.audioReady(id12)
+    switchedRelay.deliveryMode = .toggle
+    expect(switchedRelay.cancelAndRelease(id12) == [.holdUp(id12)], "mid-session switch to toggle still releases held key on cancel")
+
+    switchedRelay.deliveryMode = .hold
+    let id13 = UUID()
+    _ = switchedRelay.handle([.begin(id13)], origin: .remote)
+    _ = switchedRelay.audioReady(id13)
+    switchedRelay.deliveryMode = .toggle
+    expect(switchedRelay.failed(id13) == [.holdUp(id13), .synchronizationUncertain(id13)], "mid-session switch to toggle still releases held key on failure")
+
+    // Mid-session deliveryMode change (.toggle -> .hold) still emits .sendToggle (not .holdUp).
+    switchedRelay.deliveryMode = .toggle
+    let id14 = UUID()
+    _ = switchedRelay.handle([.begin(id14)], origin: .remote)
+    expect(switchedRelay.audioReady(id14) == [.sendToggle(id14)], "toggle start before switch")
+    switchedRelay.deliveryMode = .hold
+    expect(switchedRelay.handle([.end(id14)], origin: .remote) == [.capture(.end(id14)), .sendToggle(id14)], "mid-session switch to hold still sends toggle on end")
 }
 print("PASS: shortcut relay hold delivery mode")
 
@@ -389,6 +417,29 @@ do {
             PostedEvent(keyCode: 0x37, isDown: true, flags: expectedCmdFlags),
             PostedEvent(keyCode: 0x37, isDown: false, flags: [])
         ], "deinit auto-releases held shortcut")
+    }
+
+    // 6. Persistent release failure retains failed entries in heldStack for subsequent retry.
+    do {
+        var failUp = true
+        var upAttempts = 0
+        let held = HeldSystemShortcut { _, isDown, _ in
+            if !isDown {
+                upAttempts += 1
+                if failUp {
+                    throw SystemShortcutSender.SendError.eventCreationFailed
+                }
+            }
+        }
+        let leftCmd = SystemShortcut(modifiers: [.leftCommand], key: nil)!
+        try! held.press(leftCmd)
+        held.release()
+        expect(held.isHeld, "failed release retains stuck entry in heldStack")
+        expect(upAttempts == 2, "failed release attempted initial + 1 retry")
+        failUp = false
+        held.release()
+        expect(!held.isHeld, "subsequent release clears retained stuck entry")
+        expect(upAttempts == 3, "subsequent release posted key-up")
     }
 }
 print("PASS: held system shortcut engine")

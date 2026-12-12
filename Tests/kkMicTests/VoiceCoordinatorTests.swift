@@ -579,7 +579,7 @@ extension VoiceCoordinatorTests {
         XCTAssertEqual(h.shortcutCount(), 0)
     }
 
-    func testBundleVersionBumpedTo1_2_0Build14InBothInfoPlists() throws {
+    func testBundleVersionBumpedTo1_2_1Build15InBothInfoPlists() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -593,12 +593,12 @@ extension VoiceCoordinatorTests {
         XCTAssertEqual(appPlist?["CFBundleIdentifier"] as? String, "local.kkvoice.app")
         XCTAssertEqual(appPlist?["CFBundleName"] as? String, "kkMic")
         XCTAssertEqual(appPlist?["CFBundleDisplayName"] as? String, "kkMic")
-        XCTAssertEqual(appPlist?["CFBundleShortVersionString"] as? String, "1.2.0")
-        XCTAssertEqual(appPlist?["CFBundleVersion"] as? String, "14")
+        XCTAssertEqual(appPlist?["CFBundleShortVersionString"] as? String, "1.2.1")
+        XCTAssertEqual(appPlist?["CFBundleVersion"] as? String, "15")
         XCTAssertEqual(helperPlist?["CFBundleIdentifier"] as? String, "local.kkvoice.remote-helper")
         XCTAssertEqual(helperPlist?["CFBundleName"] as? String, "kkMic Remote Helper")
-        XCTAssertEqual(helperPlist?["CFBundleShortVersionString"] as? String, "1.2.0")
-        XCTAssertEqual(helperPlist?["CFBundleVersion"] as? String, "14")
+        XCTAssertEqual(helperPlist?["CFBundleShortVersionString"] as? String, "1.2.1")
+        XCTAssertEqual(helperPlist?["CFBundleVersion"] as? String, "15")
     }
 
     func testAccessibilityAndInputMonitoringPermissionRecoveryAndPrompt() {

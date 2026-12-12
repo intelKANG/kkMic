@@ -16,16 +16,6 @@ public enum AudioSource: Equatable, Sendable {
         }
     }
 
-    /// Compact source label: `"遥控器"` or `"Mac 麦克风"`.
-    public var shortTitle: String {
-        switch self {
-        case .remote:
-            return "遥控器"
-        case .mac:
-            return "Mac 麦克风"
-        }
-    }
-
     public var isRemote: Bool {
         if case .remote = self { return true }
         return false
@@ -208,10 +198,12 @@ public final class AudioSourceRouter: ObservableObject {
             ) else {
                 throw MacMicrophoneError.noInputDeviceAvailable
             }
+            var synchronouslyDenied = false
             let backendID = try macSource.start(
                 inputDeviceUID: resolvedMic.uid,
                 outputDeviceUID: targetOutputUID,
                 onPermissionDenied: { [weak self] in
+                    synchronouslyDenied = true
                     guard let self else { return }
                     self.activeSession = nil
                     self.currentSource = nil
@@ -219,8 +211,10 @@ public final class AudioSourceRouter: ObservableObject {
                 }
             )
             let source: AudioSource = .mac(uid: resolvedMic.uid, name: resolvedMic.displayName)
-            activeSession = ActiveSession(voiceSessionID: session, backendID: backendID, source: source)
-            currentSource = source
+            if !synchronouslyDenied {
+                activeSession = ActiveSession(voiceSessionID: session, backendID: backendID, source: source)
+                currentSource = source
+            }
             return source
         }
     }

@@ -97,7 +97,6 @@ struct RemoteIllustration: View {
             sideVolumeButton(
                 id: "0C",
                 label: L10n.t("音量＋", "Vol +"),
-                symbol: "+",
                 centerX: (Self.bodyCenterX + Self.bodyWidth / 2 + 0.5) * scale,
                 centerY: (Self.bodyTopY + 124) * scale,
                 width: 8.5 * scale,
@@ -107,7 +106,6 @@ struct RemoteIllustration: View {
             sideVolumeButton(
                 id: "0D",
                 label: L10n.t("音量－", "Vol −"),
-                symbol: "−",
                 centerX: (Self.bodyCenterX + Self.bodyWidth / 2 + 0.5) * scale,
                 centerY: (Self.bodyTopY + 162) * scale,
                 width: 8.5 * scale,
@@ -328,17 +326,9 @@ struct RemoteIllustration: View {
                 }
             }
             .contentShape(Circle())
-            .onTapGesture {
-                onTap?("07")
-            }
-            .onHover { hovering in
-                if onTap != nil {
-                    hoveredID = hovering ? "07" : (hoveredID == "07" ? nil : hoveredID)
-                }
-            }
+            .modifier(InteractiveRemoteButtonModifier(id: "07", onTap: onTap, hoveredID: $hoveredID))
             .help(L10n.t("确认", "Select"))
             .accessibilityLabel(L10n.t("确认", "Select"))
-            .accessibilityAddTraits(.isButton)
         }
         .frame(width: diameter, height: diameter)
         .position(x: cx, y: cy)
@@ -386,17 +376,9 @@ struct RemoteIllustration: View {
         }
         .frame(width: outerR * 2, height: outerR * 2)
         .contentShape(sectorShape)
-        .onTapGesture {
-            onTap?(id)
-        }
-        .onHover { hovering in
-            if onTap != nil {
-                hoveredID = hovering ? id : (hoveredID == id ? nil : hoveredID)
-            }
-        }
+        .modifier(InteractiveRemoteButtonModifier(id: id, onTap: onTap, hoveredID: $hoveredID))
         .help(label)
         .accessibilityLabel(label)
-        .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder
@@ -439,17 +421,9 @@ struct RemoteIllustration: View {
         }
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
-        .onTapGesture {
-            onTap?(id)
-        }
-        .onHover { hovering in
-            if onTap != nil {
-                hoveredID = hovering ? id : (hoveredID == id ? nil : hoveredID)
-            }
-        }
+        .modifier(InteractiveRemoteButtonModifier(id: id, onTap: onTap, hoveredID: $hoveredID))
         .help(accessibilityTitle)
         .accessibilityLabel(accessibilityTitle)
-        .accessibilityAddTraits(.isButton)
         .position(x: centerX, y: centerY)
     }
 
@@ -517,17 +491,9 @@ struct RemoteIllustration: View {
         }
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
-        .onTapGesture {
-            onTap?("09")
-        }
-        .onHover { hovering in
-            if onTap != nil {
-                hoveredID = hovering ? "09" : (hoveredID == "09" ? nil : hoveredID)
-            }
-        }
+        .modifier(InteractiveRemoteButtonModifier(id: "09", onTap: onTap, hoveredID: $hoveredID))
         .help(L10n.t("语音键", "Voice"))
         .accessibilityLabel(L10n.t("语音键", "Voice"))
-        .accessibilityAddTraits(.isButton)
         .position(x: centerX, y: centerY)
     }
 
@@ -588,7 +554,6 @@ struct RemoteIllustration: View {
     private func sideVolumeButton(
         id: String,
         label: String,
-        symbol: String,
         centerX: CGFloat,
         centerY: CGFloat,
         width: CGFloat,
@@ -620,17 +585,9 @@ struct RemoteIllustration: View {
         }
         .frame(width: max(width, 18 * scale), height: height + 4 * scale)
         .contentShape(Rectangle())
-        .onTapGesture {
-            onTap?(id)
-        }
-        .onHover { hovering in
-            if onTap != nil {
-                hoveredID = hovering ? id : (hoveredID == id ? nil : hoveredID)
-            }
-        }
+        .modifier(InteractiveRemoteButtonModifier(id: id, onTap: onTap, hoveredID: $hoveredID))
         .help(label)
         .accessibilityLabel(label)
-        .accessibilityAddTraits(.isButton)
         .position(x: centerX, y: centerY)
     }
 
@@ -776,6 +733,28 @@ struct RemoteIllustration: View {
 }
 
 // MARK: - Custom Shapes & Hardware Glyphs
+
+private struct InteractiveRemoteButtonModifier: ViewModifier {
+    let id: String
+    let onTap: ((String) -> Void)?
+    @Binding var hoveredID: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let onTap {
+            content
+                .onTapGesture {
+                    onTap(id)
+                }
+                .onHover { hovering in
+                    hoveredID = hovering ? id : (hoveredID == id ? nil : hoveredID)
+                }
+                .accessibilityAddTraits(.isButton)
+        } else {
+            content
+        }
+    }
+}
 
 private struct AnnularSectorShape: Shape {
     let startAngle: Angle

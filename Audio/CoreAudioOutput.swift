@@ -30,23 +30,19 @@ public enum KKCoreAudioError: Error, CustomStringConvertible {
 /// USB transport does NOT prove a device is physical: some virtual drivers report USB.
 public enum KKAudioOutputDevices {
     public static func list() throws -> [KKAudioOutputDevice] {
-        try allDevices().compactMap { id in
-            guard (try? outputChannelCount(id)) ?? 0 > 0,
-                  let uid = try? stringProperty(id, kAudioDevicePropertyDeviceUID),
-                  let name = try? stringProperty(id, kAudioObjectPropertyName) else { return nil }
-            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
-                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var transport: UInt32 = 0
-            var size = UInt32(MemoryLayout<UInt32>.size)
-            _ = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport)
+        try KKCoreAudioHelpers.allDeviceIDs(operationPrefix: "output").compactMap { id in
+            guard ((try? KKCoreAudioHelpers.channelCount(id, scope: kAudioDevicePropertyScopeOutput, operationPrefix: "output")) ?? 0) > 0,
+                  let uid = try? KKCoreAudioHelpers.stringProperty(id, kAudioDevicePropertyDeviceUID),
+                  let name = try? KKCoreAudioHelpers.stringProperty(id, kAudioObjectPropertyName) else { return nil }
+            let transport = KKCoreAudioHelpers.transportType(id)
             return KKAudioOutputDevice(uid: uid, name: name, transportType: transport)
         }
     }
 
     fileprivate static func resolve(_ uid: String) throws -> AudioDeviceID {
-        let matches = try allDevices().filter { id in
-            ((try? outputChannelCount(id)) ?? 0) > 0 &&
-            (try? stringProperty(id, kAudioDevicePropertyDeviceUID)) == uid
+        let matches = try KKCoreAudioHelpers.allDeviceIDs(operationPrefix: "output").filter { id in
+            ((try? KKCoreAudioHelpers.channelCount(id, scope: kAudioDevicePropertyScopeOutput, operationPrefix: "output")) ?? 0) > 0 &&
+            (try? KKCoreAudioHelpers.stringProperty(id, kAudioDevicePropertyDeviceUID)) == uid
         }
         guard !matches.isEmpty else { throw KKCoreAudioError.missingDevice(uid) }
         guard matches.count == 1, let first = matches.first else {
@@ -54,72 +50,66 @@ public enum KKAudioOutputDevices {
         }
         return first
     }
-
-    private static func allDevices() throws -> [AudioDeviceID] {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var bytes: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &bytes)
-        guard status == noErr else { throw KKCoreAudioError.system(operation: "list output devices", status: status) }
-        guard bytes % UInt32(MemoryLayout<AudioDeviceID>.stride) == 0 else {
-            throw KKCoreAudioError.unsupportedFormat("Invalid CoreAudio device inventory size")
-        }
-        var ids = [AudioDeviceID](repeating: 0, count: Int(bytes) / MemoryLayout<AudioDeviceID>.stride)
-        if ids.isEmpty { return [] }
-        status = ids.withUnsafeMutableBytes { raw in
-            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &bytes, raw.baseAddress!)
-        }
-        guard status == noErr else { throw KKCoreAudioError.system(operation: "read output devices", status: status) }
-        return Array(ids.prefix(Int(bytes) / MemoryLayout<AudioDeviceID>.stride))
-    }
-
-    private static func stringProperty(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> String {
-        var address = AudioObjectPropertyAddress(mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var value: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value)
-        guard status == noErr else { throw KKCoreAudioError.system(operation: "read device property", status: status) }
-        guard let text = value?.takeRetainedValue() as String? else {
-            throw KKCoreAudioError.unsupportedFormat("Missing device identity")
-        }
-        return text
-    }
-
-    private static func outputChannelCount(_ id: AudioDeviceID) throws -> UInt32 {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size)
-        guard status == noErr else { throw KKCoreAudioError.system(operation: "read output channel size", status: status) }
-        guard size >= MemoryLayout<AudioBufferList>.size else { return 0 }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { raw.deallocate() }
-        status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, raw)
-        guard status == noErr else { throw KKCoreAudioError.system(operation: "read output channels", status: status) }
-        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-        return list.reduce(0) { $0 + $1.mNumberChannels }
-    }
 }
 
 /// The sink opens an existing output only while a remote session is active. It never opens
 /// a Mac microphone or modifies device formats, default devices, drivers or permissions.
 public final class KKCoreAudioOutput: RemoteAudioOutput {
+    internal typealias IOProcStopper = (AudioDeviceID, AudioDeviceIOProcID) -> (stopStatus: OSStatus, destroyStatus: OSStatus)
+
     private let lock = NSLock()
+    private let stopper: IOProcStopper
     private var activeDevice: AudioDeviceID?
     private var ioProc: AudioDeviceIOProcID?
     public private(set) var lastStopError: String?
 
-    public init() {}
+    public init() {
+        self.stopper = { device, proc in
+            let stopped = AudioDeviceStop(device, proc)
+            let destroyed = AudioDeviceDestroyIOProcID(device, proc)
+            return (stopped, destroyed)
+        }
+    }
 
-    /// Checks availability and format without starting the device or changing settings.
-    public static func preflight(deviceUID: String) throws {
-        let device = try KKAudioOutputDevices.resolve(deviceUID)
-        try checkFormat(device: device, sampleRate: 48_000, channels: 2)
+    internal init(stopper: @escaping IOProcStopper) {
+        self.stopper = stopper
+    }
+
+    deinit {
+        stop()
+    }
+
+    internal var isRunning: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return activeDevice != nil && ioProc != nil
+    }
+
+    internal func installActiveHandleForTesting(device: AudioDeviceID, ioProc: AudioDeviceIOProcID) {
+        lock.lock(); defer { lock.unlock() }
+        self.activeDevice = device
+        self.ioProc = ioProc
     }
 
     public func start(deviceUID: String, sampleRate: Int, channels: Int,
                       render: @escaping (Int) -> [Float]) throws {
+        try startWithIOProc(deviceUID: deviceUID, sampleRate: sampleRate, channels: channels) { outputData in
+            KKCoreAudioOutput.write(outputData, render: render)
+        }
+    }
+
+    public func start(deviceUID: String, sampleRate: Int, channels: Int,
+                      renderInto: @escaping (UnsafeMutablePointer<Float>, Int) -> Void) throws {
+        try startWithIOProc(deviceUID: deviceUID, sampleRate: sampleRate, channels: channels) { outputData in
+            KKCoreAudioOutput.write(outputData, renderInto: renderInto)
+        }
+    }
+
+    private func startWithIOProc(
+        deviceUID: String,
+        sampleRate: Int,
+        channels: Int,
+        writeOutput: @escaping (UnsafeMutablePointer<AudioBufferList>) -> Void
+    ) throws {
         lock.lock(); defer { lock.unlock() }
         guard activeDevice == nil else { throw KKCoreAudioError.alreadyRunning }
         guard sampleRate == 48_000 && channels == 2 else {
@@ -130,7 +120,7 @@ public final class KKCoreAudioOutput: RemoteAudioOutput {
         Self.ensureUnmutedFullVolume(device: device)
         var proc: AudioDeviceIOProcID?
         let create = AudioDeviceCreateIOProcIDWithBlock(&proc, device, nil) { _, _, _, outputData, _ in
-            KKCoreAudioOutput.write(outputData, render: render)
+            writeOutput(outputData)
         }
         guard create == noErr, let proc else {
             // Defensively release any handle returned alongside an error.
@@ -154,13 +144,18 @@ public final class KKCoreAudioOutput: RemoteAudioOutput {
     public func stop() {
         lock.lock(); defer { lock.unlock() }
         guard let device = activeDevice, let proc = ioProc else { return }
-        let stopped = AudioDeviceStop(device, proc)
-        let destroyed = AudioDeviceDestroyIOProcID(device, proc)
+        let (stopped, destroyed) = stopper(device, proc)
         if stopped != noErr || destroyed != noErr {
             lastStopError = "stop=\(stopped), destroy=\(destroyed)"
-        } else { lastStopError = nil }
-        // A failed destruction retains the handle so callers can retry cleanup.
-        if destroyed == noErr { activeDevice = nil; ioProc = nil }
+        } else {
+            lastStopError = nil
+        }
+        // Clear handles on success OR when CoreAudio reports the device/object no longer exists,
+        // preventing permanent bricking after hot-unplug or driver reload.
+        if KKCoreAudioHelpers.shouldClearIOProcAfterDestroy(destroyed) {
+            activeDevice = nil
+            ioProc = nil
+        }
     }
 
     private static func checkFormat(device: AudioDeviceID, sampleRate: Int, channels: Int) throws {
@@ -171,6 +166,7 @@ public final class KKCoreAudioOutput: RemoteAudioOutput {
         let status = AudioObjectGetPropertyData(device, &address, 0, nil, &bytes, &format)
         guard status == noErr else { throw KKCoreAudioError.system(operation: "read output stream format", status: status) }
         guard format.mFormatID == kAudioFormatLinearPCM,
+              format.mSampleRate.isFinite,
               format.mSampleRate == Double(sampleRate),
               format.mChannelsPerFrame == UInt32(channels),
               format.mBitsPerChannel == 32,
@@ -255,46 +251,108 @@ public final class KKCoreAudioOutput: RemoteAudioOutput {
               listBytes >= UInt32(MemoryLayout<AudioObjectID>.stride) else {
             return
         }
-        let count = Int(listBytes) / MemoryLayout<AudioObjectID>.stride
-        var controls = [AudioObjectID](repeating: 0, count: count)
+        let capacity = Int(listBytes) / MemoryLayout<AudioObjectID>.stride
+        var controls = [AudioObjectID](repeating: 0, count: capacity)
         let status = controls.withUnsafeMutableBytes { raw in
             AudioObjectGetPropertyData(device, &controlListAddr, 0, nil, &listBytes, raw.baseAddress!)
         }
         guard status == noErr else { return }
 
-        for controlID in controls {
-            var muteCtrlAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioBooleanControlPropertyValue,
+        let actualCount = min(controls.count, Int(listBytes) / MemoryLayout<AudioObjectID>.stride)
+        for controlID in controls.prefix(actualCount) {
+            var classAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioObjectPropertyClass,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain
             )
-            if AudioObjectHasProperty(controlID, &muteCtrlAddr) {
-                var unmuted: UInt32 = 0
-                _ = AudioObjectSetPropertyData(
-                    controlID,
-                    &muteCtrlAddr,
-                    0,
-                    nil,
-                    UInt32(MemoryLayout<UInt32>.size),
-                    &unmuted
-                )
+            var classID: AudioClassID = 0
+            var classSize = UInt32(MemoryLayout<AudioClassID>.size)
+            guard AudioObjectGetPropertyData(controlID, &classAddr, 0, nil, &classSize, &classID) == noErr else {
+                continue
             }
 
-            var levelCtrlAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioLevelControlPropertyScalarValue,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            if AudioObjectHasProperty(controlID, &levelCtrlAddr) {
-                var fullVolume: Float32 = 1.0
-                _ = AudioObjectSetPropertyData(
-                    controlID,
-                    &levelCtrlAddr,
-                    0,
-                    nil,
-                    UInt32(MemoryLayout<Float32>.size),
-                    &fullVolume
+            if classID == kAudioMuteControlClassID {
+                var muteCtrlAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioBooleanControlPropertyValue,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
                 )
+                var settable: DarwinBoolean = false
+                if AudioObjectHasProperty(controlID, &muteCtrlAddr),
+                   AudioObjectIsPropertySettable(controlID, &muteCtrlAddr, &settable) == noErr,
+                   settable.boolValue {
+                    var unmuted: UInt32 = 0
+                    _ = AudioObjectSetPropertyData(
+                        controlID,
+                        &muteCtrlAddr,
+                        0,
+                        nil,
+                        UInt32(MemoryLayout<UInt32>.size),
+                        &unmuted
+                    )
+                }
+            } else if classID == kAudioVolumeControlClassID {
+                var levelCtrlAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioLevelControlPropertyScalarValue,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                var settable: DarwinBoolean = false
+                if AudioObjectHasProperty(controlID, &levelCtrlAddr),
+                   AudioObjectIsPropertySettable(controlID, &levelCtrlAddr, &settable) == noErr,
+                   settable.boolValue {
+                    var fullVolume: Float32 = 1.0
+                    _ = AudioObjectSetPropertyData(
+                        controlID,
+                        &levelCtrlAddr,
+                        0,
+                        nil,
+                        UInt32(MemoryLayout<Float32>.size),
+                        &fullVolume
+                    )
+                }
+            }
+        }
+    }
+
+    /// Zero-allocation RT-safe buffer-list writer for interleaved and planar stereo Float32 output.
+    static func write(
+        _ pointer: UnsafeMutablePointer<AudioBufferList>,
+        renderInto: (UnsafeMutablePointer<Float>, Int) -> Void
+    ) {
+        let buffers = UnsafeMutableAudioBufferListPointer(pointer)
+        // Never leak stale output if a device presents an unexpected layout.
+        for buffer in buffers {
+            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+        }
+        guard buffers.count == 1 || buffers.count == 2 else { return }
+        if buffers.count == 1 {
+            let b = buffers[0]
+            guard b.mNumberChannels == 2, let data = b.mData,
+                  b.mDataByteSize % 8 == 0 else { return }
+            let frames = Int(b.mDataByteSize) / 8
+            guard frames > 0 else { return }
+            renderInto(data.assumingMemoryBound(to: Float.self), frames)
+        } else {
+            let l = buffers[0], r = buffers[1]
+            guard l.mNumberChannels == 1, r.mNumberChannels == 1,
+                  l.mDataByteSize == r.mDataByteSize, l.mDataByteSize % 4 == 0,
+                  let left = l.mData?.assumingMemoryBound(to: Float.self),
+                  let right = r.mData?.assumingMemoryBound(to: Float.self) else { return }
+            let frames = Int(l.mDataByteSize) / 4
+            guard frames > 0 else { return }
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: 256) { scratch in
+                guard let scratchBase = scratch.baseAddress else { return }
+                var offset = 0
+                while offset < frames {
+                    let chunk = min(128, frames - offset)
+                    renderInto(scratchBase, chunk)
+                    for i in 0..<chunk {
+                        left[offset + i] = scratchBase[i * 2]
+                        right[offset + i] = scratchBase[i * 2 + 1]
+                    }
+                    offset += chunk
+                }
             }
         }
     }

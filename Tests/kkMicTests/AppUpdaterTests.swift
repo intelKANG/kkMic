@@ -54,11 +54,11 @@ final class AppUpdaterTests: XCTestCase {
           "assets": [
             {
               "name": "debug-symbols.zip",
-              "browser_download_url": "https://example.com/debug-symbols.zip"
+              "browser_download_url": "https://github.com/intelKANG/kkMic/releases/download/v0.2.0/debug-symbols.zip"
             },
             {
               "name": "kkMic-0.2.0.zip",
-              "browser_download_url": "https://example.com/kkMic-0.2.0.zip"
+              "browser_download_url": "https://github.com/intelKANG/kkMic/releases/download/v0.2.0/kkMic-0.2.0.zip"
             }
           ]
         }
@@ -68,7 +68,7 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(info.version, "0.2.0")
         XCTAssertEqual(info.tagName, "v0.2.0")
         XCTAssertEqual(info.assetName, "kkMic-0.2.0.zip")
-        XCTAssertEqual(info.downloadURL.absoluteString, "https://example.com/kkMic-0.2.0.zip")
+        XCTAssertEqual(info.downloadURL.absoluteString, "https://github.com/intelKANG/kkMic/releases/download/v0.2.0/kkMic-0.2.0.zip")
         XCTAssertEqual(info.notes, "新增自动更新与蓝牙配对提示")
         XCTAssertEqual(info.htmlURL.absoluteString, "https://github.com/intelKANG/kkMic/releases/tag/v0.2.0")
     }
@@ -102,7 +102,7 @@ final class AppUpdaterTests: XCTestCase {
           "assets": [
             {
               "name": "kkMic-0.1.1.zip",
-              "browser_download_url": "https://example.com/kkMic-0.1.1.zip"
+              "browser_download_url": "https://github.com/intelKANG/kkMic/releases/download/v0.1.1/kkMic-0.1.1.zip"
             }
           ]
         }
@@ -242,7 +242,7 @@ final class AppUpdaterTests: XCTestCase {
         let releaseInfo = ReleaseInfo(
             version: "0.2.0",
             tagName: "v0.2.0",
-            downloadURL: URL(string: "https://example.com/kkMic-0.2.0.zip")!,
+            downloadURL: URL(string: "https://github.com/intelKANG/kkMic/releases/download/v0.2.0/kkMic-0.2.0.zip")!,
             assetName: "kkMic-0.2.0.zip",
             notes: "Update notes",
             htmlURL: AppUpdater.releasesPageURL
@@ -277,5 +277,142 @@ final class AppUpdaterTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? AppUpdaterError, .bundleIdentifierMismatch(found: "com.malicious.other"))
         }
+    }
+
+    func testParseLatestReleaseEnforcesHTTPSAndGitHubHostAllowlist() throws {
+        let disallowedURLs = [
+            "http://github.com/intelKANG/kkMic/releases/download/v0.2.0/kkMic.zip",
+            "https://evil.example.com/kkMic.zip",
+            "https://github.com.evil.com/kkMic.zip",
+            "file:///tmp/kkMic.zip"
+        ]
+        for badURL in disallowedURLs {
+            let json = """
+            {
+              "tag_name": "v0.2.0",
+              "html_url": "https://evil.example.com/release",
+              "body": "Notes",
+              "assets": [
+                { "name": "kkMic-0.2.0.zip", "browser_download_url": "\(badURL)" }
+              ]
+            }
+            """.data(using: .utf8)!
+            XCTAssertThrowsError(try AppUpdater.parseLatestRelease(from: json), "Expected rejection for \(badURL)") { error in
+                XCTAssertEqual(error as? AppUpdaterError, .noDownloadAssetFound)
+            }
+        }
+
+        let allowedURLs = [
+            "https://github.com/intelKANG/kkMic/releases/download/v0.2.0/kkMic.zip",
+            "https://objects.githubusercontent.com/github-production-release-asset/kkMic.zip",
+            "https://release-assets.githubusercontent.com/kkMic.zip"
+        ]
+        for goodURL in allowedURLs {
+            let json = """
+            {
+              "tag_name": "v0.2.0",
+              "html_url": "https://github.com/intelKANG/kkMic/releases/tag/v0.2.0",
+              "body": "Notes",
+              "assets": [
+                { "name": "kkMic-0.2.0.zip", "browser_download_url": "\(goodURL)" }
+              ]
+            }
+            """.data(using: .utf8)!
+            let info = try AppUpdater.parseLatestRelease(from: json)
+            XCTAssertEqual(info.downloadURL.absoluteString, goodURL)
+        }
+    }
+
+    func testRelaunchScriptEscapingAndBackupBeforeDittoRollback() throws {
+        let evilTarget = "/Applications/Bob's $(touch /tmp/pwn) `id` \"kkMic\".app"
+        let staged = "/tmp/stage/kkMic.app"
+        let stageRoot = "/tmp/stage"
+
+        let script = AppUpdater.makeRelaunchScript(
+            currentPID: 12345,
+            stagedAppPath: staged,
+            targetAppPath: evilTarget,
+            stagingRootPath: stageRoot
+        )
+
+        // Must use single-quoted heredoc so zsh never expands $() or backticks
+        XCTAssertTrue(script.contains("/usr/bin/osascript <<'APPLESCRIPT'"))
+        XCTAssertFalse(script.contains("osascript -e \""))
+
+        // Must verify codesign on staged app before replacing target
+        XCTAssertTrue(script.contains("/usr/bin/codesign --verify --deep --strict"))
+
+        // Must move target -> backup BEFORE ditto (never rm -rf target before backup)
+        XCTAssertFalse(script.contains("|| /bin/rm -rf"))
+        let mvRange = try XCTUnwrap(script.range(of: "/bin/mv "))
+        let dittoRange = try XCTUnwrap(script.range(of: "/usr/bin/ditto "))
+        XCTAssertLessThan(mvRange.lowerBound, dittoRange.lowerBound)
+
+        // AppleScript escaper strips CR/LF/NUL and escapes quotes & backslashes
+        let escaped = DriverInstaller.appleScriptStringEscaped("a\"b\\c\nd\re\0f")
+        XCTAssertEqual(escaped, "a\\\"b\\\\cdef")
+        XCTAssertFalse(escaped.contains("\n"))
+        XCTAssertFalse(escaped.contains("\r"))
+        XCTAssertFalse(escaped.contains("\0"))
+
+        // Verify zsh syntax validity of the generated script with dangerous characters
+        let scriptFile = tempRoot.appendingPathComponent("syntax-check.sh")
+        try Data(script.utf8).write(to: scriptFile)
+        let syntaxProc = Process()
+        syntaxProc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        syntaxProc.arguments = ["-n", scriptFile.path]
+        try syntaxProc.run()
+        syntaxProc.waitUntilExit()
+        XCTAssertEqual(syntaxProc.terminationStatus, 0, "Generated relaunch script must have valid zsh syntax")
+    }
+
+    func testTeamIdentifierValidationAndEscapingSymlinkRejection() throws {
+        // Release mode (allowAdHoc == false) rejects ad-hoc replacement
+        XCTAssertThrowsError(
+            try AppUpdater.validateTeamIdentifier(expectedTeamID: nil, foundTeamID: nil, allowAdHoc: false)
+        ) { error in
+            XCTAssertEqual(
+                error as? AppUpdaterError,
+                .teamIdentifierMismatch(expected: AppUpdater.expectedTeamIdentifier, found: nil)
+            )
+        }
+
+        // Signed current app rejects ad-hoc replacement even if allowAdHoc were true
+        XCTAssertThrowsError(
+            try AppUpdater.validateTeamIdentifier(expectedTeamID: "AR7E4MUM8B", foundTeamID: nil, allowAdHoc: true)
+        ) { error in
+            XCTAssertEqual(error as? AppUpdaterError, .teamIdentifierMismatch(expected: "AR7E4MUM8B", found: nil))
+        }
+
+        // Mismatched TeamID is rejected
+        XCTAssertThrowsError(
+            try AppUpdater.validateTeamIdentifier(expectedTeamID: "AR7E4MUM8B", foundTeamID: "OTHER12345", allowAdHoc: false)
+        ) { error in
+            XCTAssertEqual(error as? AppUpdaterError, .teamIdentifierMismatch(expected: "AR7E4MUM8B", found: "OTHER12345"))
+        }
+
+        // Matching TeamID succeeds
+        XCTAssertNoThrow(
+            try AppUpdater.validateTeamIdentifier(expectedTeamID: "AR7E4MUM8B", foundTeamID: "AR7E4MUM8B", allowAdHoc: false)
+        )
+
+        // Escaping symlink inside bundle is rejected
+        let evilApp = tempRoot.appendingPathComponent("kkMic.app", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: evilApp.appendingPathComponent("Contents/Resources"),
+            withIntermediateDirectories: true
+        )
+        let escapingLink = evilApp.appendingPathComponent("Contents/Resources/escape")
+        try FileManager.default.createSymbolicLink(atPath: escapingLink.path, withDestinationPath: "/etc/hosts")
+        XCTAssertThrowsError(try AppUpdater.verifyNoEscapingSymlinks(in: evilApp))
+
+        // locateAppBundle rejects symlink kkMic.app
+        let extractDir = tempRoot.appendingPathComponent("symlink-extract", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: extractDir.appendingPathComponent("kkMic.app").path,
+            withDestinationPath: evilApp.path
+        )
+        XCTAssertNil(AppUpdater.locateAppBundle(in: extractDir))
     }
 }

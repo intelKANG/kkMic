@@ -11,6 +11,9 @@
 #import "ATVVCaptureGate.h"
 #import "GoogleRemoteProfiles.h"
 #import <unistd.h>
+#import <signal.h>
+#import <errno.h>
+#import <math.h>
 
 static NSString * const ATVVServiceUUID = @"AB5E0001-5A21-4F05-BC7D-AF01F617B664";
 static NSString * const ATVVCommandUUID = @"AB5E0002-5A21-4F05-BC7D-AF01F617B664";
@@ -31,7 +34,34 @@ static NSString * const kKnownChromecastPeripheralATVVVerifiedUUIDsKey = @"known
 static const int kRemoteVendorID = 0x18D1;
 static const int kRemoteProductID = 0x9450;
 static const int64_t kSyntheticKeyMarker = 0x4B4B4D4943; // "KKMIC"
+static const uint16_t kEscapeKeyCode = 0x35;
+static const NSUInteger kMaxIPCLineBytes = 1024 * 1024;
 static NSObject *gOutputLock;
+
+static NSString *JSONString(NSDictionary *dict, NSString *key) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return nil;
+    id val = dict[key];
+    return [val isKindOfClass:[NSString class]] ? (NSString *)val : nil;
+}
+
+static BOOL JSONBool(NSDictionary *dict, NSString *key, BOOL defaultValue) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return defaultValue;
+    id val = dict[key];
+    return [val isKindOfClass:[NSNumber class]] ? [(NSNumber *)val boolValue] : defaultValue;
+}
+
+static NSArray<NSString *> *JSONStringArray(NSDictionary *dict, NSString *key) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return @[];
+    id val = dict[key];
+    if (![val isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (id item in (NSArray *)val) {
+        if ([item isKindOfClass:[NSString class]]) {
+            [result addObject:(NSString *)item];
+        }
+    }
+    return [result copy];
+}
 
 static NSString *NormalizedUUIDString(id raw) {
     if (![raw isKindOfClass:[NSString class]]) return nil;
@@ -71,6 +101,7 @@ static NSString *PeripheralUUIDForHIDDevice(IOHIDDeviceRef device) {
 @property(nonatomic, assign) uint16_t disHIDVersion;
 @property(nonatomic, assign) BOOL hasDISPnPID;
 @property(nonatomic, strong) NSMutableSet<NSValue *> *hidDeviceKeys;
+@property(nonatomic, assign) BOOL hadHIDDevice;
 @property(nonatomic, assign) uint16_t hidVendorID;
 @property(nonatomic, assign) uint16_t hidProductID;
 @property(nonatomic, assign) uint16_t hidVersionNumber;
@@ -200,6 +231,7 @@ static __weak RemoteHelper *gTestingHelper;
 @property(nonatomic, assign) KKGoogleDetailedVariant remoteDetailedVariant;
 @property(nonatomic, assign) BOOL requiresBtleLogRecovery;
 @property(nonatomic, strong) NSMutableSet<NSValue *> *matchedHIDDevices;
+@property(nonatomic, strong) NSMutableSet<NSValue *> *seizedHIDDevices;
 @property(nonatomic, strong) NSMutableDictionary<NSValue *, NSDictionary *> *matchedHIDMetadataByDevice;
 @property(nonatomic, assign) uint16_t hidVendorID;
 @property(nonatomic, assign) uint16_t hidProductID;
@@ -221,7 +253,6 @@ static __weak RemoteHelper *gTestingHelper;
 @property(nonatomic, assign) BOOL scanningEmitted;
 @property(nonatomic, assign) BOOL hidDevicePresent;
 @property(nonatomic, strong) NSDictionary *keyboardConfig;
-@property(nonatomic, strong) NSDictionary *buttonMappings;
 @property(nonatomic, assign) IOHIDManagerRef hidManager;
 @property(nonatomic, assign) CFMachPortRef eventTap;
 @property(nonatomic, assign) CFRunLoopSourceRef eventTapSource;
@@ -244,6 +275,9 @@ static __weak RemoteHelper *gTestingHelper;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, KKRemotePeripheralContext *> *remoteContextsByUUID;
 @property(nonatomic, copy) NSString *activePeripheralUUID;
 @property(nonatomic, copy) NSString *capturingPeripheralUUID;
+@property(nonatomic, copy) NSString *probePeripheralUUID;
+@property(nonatomic, assign) NSTimeInterval captureProbeTimeoutSeconds;
+@property(nonatomic, strong) dispatch_queue_t axFocusQueue;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *heldPassthroughKeyCodes;
 @property(nonatomic, assign) NSUInteger audioFrameCount;
 @property(nonatomic, assign) BOOL escapeCancelActive;
@@ -267,15 +301,11 @@ static __weak RemoteHelper *gTestingHelper;
 @property(nonatomic, copy) NSString *snapnotePendingActionId;
 @property(nonatomic, assign) BOOL snapnoteShortcutSent;
 @property(nonatomic, strong) NSString *lastUsage;
-@property(nonatomic, assign) NSInteger scanRetryCount;
-@property(nonatomic, assign) BOOL scanRetryScheduled;
 @property(nonatomic, assign) BOOL audioNotificationReady;
 @property(nonatomic, assign) BOOL controlNotificationReady;
 @property(nonatomic, assign) BOOL capabilityRequestOutstanding;
 @property(nonatomic, assign) BOOL pendingMicrophoneOpen;
-@property(nonatomic, assign) NSUInteger capabilityHandshakeGeneration;
 @property(nonatomic, assign) BOOL connectAttemptPending;
-@property(nonatomic, assign) NSUInteger connectAttemptGeneration;
 @property(nonatomic, assign) BOOL peripheralMatchedViaATVV;
 @property(nonatomic, strong) NSNumber *previous8kSample;
 
@@ -283,7 +313,6 @@ static __weak RemoteHelper *gTestingHelper;
 - (void)handleReportID:(uint32_t)reportID data:(NSData *)data device:(IOHIDDeviceRef)device;
 - (void)handleHIDUsagePage:(uint32_t)usagePage usage:(uint32_t)usage value:(CFIndex)value;
 - (void)handleHIDUsagePage:(uint32_t)usagePage usage:(uint32_t)usage value:(CFIndex)value device:(IOHIDDeviceRef)device;
-- (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode;
 - (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode peripheralUUID:(NSString *)peripheralUUID;
 - (KKRemotePeripheralContext *)ensureContextForUUID:(NSString *)rawUUID;
 - (KKRemotePeripheralContext *)contextForPeripheral:(CBPeripheral *)peripheral;
@@ -307,10 +336,12 @@ static __weak RemoteHelper *gTestingHelper;
 - (BOOL)handleKeyboardType:(CGEventType)type event:(CGEventRef)event;
 - (void)handleCommand:(NSDictionary *)message;
 - (void)postTarget:(NSString *)target;
-- (BOOL)postUnicodeText:(NSString *)text;
+- (BOOL)postUnicodeChunks:(NSString *)text;
+- (void)postUnicodeText:(NSString *)text completion:(void (^)(BOOL ok))completion;
 - (void)postStringOnly:(NSString *)text;
 - (void)postStringAndEnter:(NSString *)text;
 - (BOOL)focusInputElementInApplication:(pid_t)pid;
+- (void)focusInputElementInApplication:(pid_t)pid completion:(void (^)(BOOL focused))completion;
 - (void)focusApplicationInputWhenFrontmost:(NSString *)bundleId attempt:(NSUInteger)attempt;
 - (void)attemptAXFocusForApplicationWithBundleId:(NSString *)bundleId pid:(pid_t)pid axAttempt:(NSUInteger)axAttempt;
 - (void)finishOpenAppFocusFallbackForBundleId:(NSString *)bundleId;
@@ -387,7 +418,6 @@ static __weak RemoteHelper *gTestingHelper;
 - (BOOL)advertisementDataContainsATVVService:(NSDictionary<NSString *, id> *)advertisementData;
 - (BOOL)isRememberedATVVPeripheral:(CBPeripheral *)peripheral;
 - (CBPeripheral *)retrieveKnownChromecastPeripheral;
-- (void)rememberChromecastPeripheral:(CBPeripheral *)peripheral;
 - (void)rememberChromecastPeripheral:(CBPeripheral *)peripheral atvvVerified:(BOOL)atvvVerified;
 - (void)forgetChromecastPeripheral:(CBPeripheral *)peripheral;
 - (void)connectPeripheral:(CBPeripheral *)peripheral;
@@ -437,7 +467,9 @@ static void Emit(NSString *type, NSDictionary *fields) {
     const uint8_t newline = '\n';
     [line appendBytes:&newline length:1];
     @synchronized (gOutputLock) {
-        [[NSFileHandle fileHandleWithStandardOutput] writeData:line];
+        NSError *writeError = nil;
+        [[NSFileHandle fileHandleWithStandardOutput] writeData:line error:&writeError];
+        (void)writeError;
     }
 }
 
@@ -446,7 +478,10 @@ static void Log(NSString *message) {
     if (gTestingHelper) return;
 #endif
     NSData *data = [[message stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-    [[NSFileHandle fileHandleWithStandardError] writeData:data];
+    if (!data) return;
+    NSError *writeError = nil;
+    [[NSFileHandle fileHandleWithStandardError] writeData:data error:&writeError];
+    (void)writeError;
 }
 
 static void HIDInputReportCallback(
@@ -588,14 +623,15 @@ static CGEventRef KeyboardEventCallback(
     self = [super init];
     if (!self) return nil;
     _keyboardConfig = @{@"enabled": @NO, @"key": @"Fn", @"modifiers": @[], @"captureCancelOnly": @NO};
-    _buttonMappings = @{};
     _matchedHIDDevices = [NSMutableSet set];
+    _seizedHIDDevices = [NSMutableSet set];
     _matchedHIDMetadataByDevice = [NSMutableDictionary dictionary];
     _reopenDelaySeconds = 0.060;
     _micOpenWatchdogIntervalSeconds = 0.350;
     _delayedHostOpenWatchdogIntervalSeconds = 2.200;
     _coldMicOpenWatchdogIntervalSeconds = 0.650;
     _audioStallWatchdogIntervalSeconds = 2.000;
+    _captureProbeTimeoutSeconds = 2.000;
     _appSwitcherEscapeReleaseDelaySeconds = 0.040;
     _activeHeldModifierKeyCode = UINT16_MAX;
     _voiceKeyCaptureEnabled = YES;
@@ -605,6 +641,7 @@ static CGEventRef KeyboardEventCallback(
     _remappedATVVVoiceDown = NO;
     _remoteContextsByUUID = [NSMutableDictionary dictionary];
     _heldPassthroughKeyCodes = [NSMutableSet set];
+    _axFocusQueue = dispatch_queue_create("local.kkvoice.remote-helper.ax-focus", DISPATCH_QUEUE_SERIAL);
     _central = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
     [self startInputReader];
     Emit(@"helper_started", @{@"vendorId": @(kRemoteVendorID), @"productId": @(kRemoteProductID)});
@@ -616,14 +653,15 @@ static CGEventRef KeyboardEventCallback(
     self = [super init];
     if (!self) return nil;
     _keyboardConfig = @{@"enabled": @NO, @"key": @"Fn", @"modifiers": @[], @"captureCancelOnly": @NO};
-    _buttonMappings = @{};
     _matchedHIDDevices = [NSMutableSet set];
+    _seizedHIDDevices = [NSMutableSet set];
     _matchedHIDMetadataByDevice = [NSMutableDictionary dictionary];
     _reopenDelaySeconds = 0.060;
     _micOpenWatchdogIntervalSeconds = 0.350;
     _delayedHostOpenWatchdogIntervalSeconds = 2.200;
     _coldMicOpenWatchdogIntervalSeconds = 0.650;
     _audioStallWatchdogIntervalSeconds = 2.000;
+    _captureProbeTimeoutSeconds = 2.000;
     _appSwitcherEscapeReleaseDelaySeconds = 0.040;
     _activeHeldModifierKeyCode = UINT16_MAX;
     _voiceKeyCaptureEnabled = YES;
@@ -633,6 +671,7 @@ static CGEventRef KeyboardEventCallback(
     _remappedATVVVoiceDown = NO;
     _remoteContextsByUUID = [NSMutableDictionary dictionary];
     _heldPassthroughKeyCodes = [NSMutableSet set];
+    _axFocusQueue = dispatch_queue_create("local.kkvoice.remote-helper.ax-focus", DISPATCH_QUEUE_SERIAL);
     _capsVersion = 0x0100;
     _codec = 0x02;
     _frameSize = 134;
@@ -706,6 +745,8 @@ static CGEventRef KeyboardEventCallback(
             Emit(@"audio_stall_reopen_requested", @{@"frames": @(frames)});
             [helper closeMicrophoneForcefully];
             [helper scheduleReopenAfterDelay:helper.reopenDelaySeconds];
+            KKRemotePeripheralContext *activeCtx = [helper activeContext];
+            if (activeCtx) [helper saveLegacyATVVStateToContext:activeCtx];
         }
     }];
 }
@@ -732,6 +773,8 @@ static CGEventRef KeyboardEventCallback(
         if (helper.reopenTimer == timer) helper.reopenTimer = nil;
         if (helper.stopped || !helper.keepCaptureOpen || helper.isStreaming) return;
         [helper openMicrophone];
+        KKRemotePeripheralContext *activeCtx = [helper activeContext];
+        if (activeCtx) [helper saveLegacyATVVStateToContext:activeCtx];
     }];
 }
 
@@ -754,6 +797,8 @@ static CGEventRef KeyboardEventCallback(
         } else if (helper.emittedAudioFrameCount == 0 && !helper.micOpenWatchdogTimer) {
             [helper armMicOpenWatchdog];
         }
+        KKRemotePeripheralContext *activeCtx = [helper activeContext];
+        if (activeCtx) [helper saveLegacyATVVStateToContext:activeCtx];
     }];
 }
 
@@ -797,6 +842,8 @@ static CGEventRef KeyboardEventCallback(
             helper.isStreaming = NO;
             Emit(@"mic_open_retry", @{@"attempt": @(helper.micOpenRetryCount)});
             [helper openMicrophone];
+            KKRemotePeripheralContext *activeCtx = [helper activeContext];
+            if (activeCtx) [helper saveLegacyATVVStateToContext:activeCtx];
         } else {
             [helper failActiveCaptureWithCode:0
                                       message:@"Remote microphone failed to stream audio frames after retries."];
@@ -805,6 +852,12 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)failActiveCaptureWithCode:(NSUInteger)code message:(NSString *)message {
+    KKRemotePeripheralContext *captureCtx = self.capturingPeripheralUUID.length > 0
+        ? self.remoteContextsByUUID[self.capturingPeripheralUUID]
+        : [self activeContext];
+    if (captureCtx && ![self.activePeripheralUUID isEqualToString:captureCtx.uuidKey]) {
+        [self activateContext:captureCtx];
+    }
     ATVVCaptureGate gate = self.captureGate;
     ATVVCaptureDisable(&gate);
     self.captureGate = gate;
@@ -812,10 +865,14 @@ static CGEventRef KeyboardEventCallback(
     self.pendingMicrophoneOpen = NO;
     self.delayedHostOpenAwaitingAudio = NO;
     self.delayedHostOpenPendingCheck = NO;
+    self.probePeripheralUUID = nil;
     [self cancelMicrophoneOpenTimers];
     [self.keepAliveTimer invalidate];
     self.keepAliveTimer = nil;
     [self closeMicrophoneForcefully];
+    KKRemotePeripheralContext *activeCtx = [self activeContext];
+    if (activeCtx) [self saveLegacyATVVStateToContext:activeCtx];
+    self.capturingPeripheralUUID = nil;
     NSMutableDictionary *payload = [@{@"code": @(code)} mutableCopy];
     if (message.length > 0) payload[@"message"] = message;
     Emit(@"mic_open_error", payload);
@@ -830,23 +887,58 @@ static CGEventRef KeyboardEventCallback(
     __weak RemoteHelper *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSMutableData *buffer = [NSMutableData data];
+        NSUInteger scanOffset = 0;
+        BOOL discardingOversizedLine = NO;
         uint8_t chunk[2048];
-        ssize_t count = 0;
-        while ((count = read(STDIN_FILENO, chunk, sizeof(chunk))) > 0) {
-            [buffer appendBytes:chunk length:(NSUInteger)count];
-            uint8_t *bytes = (uint8_t *)buffer.mutableBytes;
-            NSUInteger start = 0;
-            for (NSUInteger i = 0; i < buffer.length; i++) {
-                if (bytes[i] != '\n') continue;
-                NSData *line = [buffer subdataWithRange:NSMakeRange(start, i - start)];
-                start = i + 1;
-                NSDictionary *message = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
-                if (![message isKindOfClass:[NSDictionary class]]) continue;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf handleCommand:message];
-                });
+        for (;;) {
+            ssize_t count = read(STDIN_FILENO, chunk, sizeof(chunk));
+            if (count < 0) {
+                if (errno == EINTR) continue;
+                break;
             }
-            if (start > 0) [buffer replaceBytesInRange:NSMakeRange(0, start) withBytes:NULL length:0];
+            if (count == 0) break;
+
+            if (discardingOversizedLine) {
+                uint8_t *nl = memchr(chunk, '\n', (size_t)count);
+                if (!nl) continue;
+                discardingOversizedLine = NO;
+                NSUInteger afterNewline = (NSUInteger)(nl - chunk) + 1;
+                if (afterNewline < (NSUInteger)count) {
+                    [buffer appendBytes:(chunk + afterNewline) length:((NSUInteger)count - afterNewline)];
+                }
+                scanOffset = 0;
+            } else {
+                [buffer appendBytes:chunk length:(NSUInteger)count];
+            }
+
+            const uint8_t *bytes = (const uint8_t *)buffer.bytes;
+            NSUInteger start = 0;
+            NSUInteger len = buffer.length;
+            for (NSUInteger i = scanOffset; i < len; i++) {
+                if (bytes[i] != '\n') continue;
+                NSUInteger lineLen = i - start;
+                if (lineLen > 0 && lineLen <= kMaxIPCLineBytes) {
+                    NSData *line = [buffer subdataWithRange:NSMakeRange(start, lineLen)];
+                    NSDictionary *message = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
+                    if ([message isKindOfClass:[NSDictionary class]]) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [weakSelf handleCommand:message];
+                        });
+                    }
+                }
+                start = i + 1;
+            }
+            if (start > 0) {
+                [buffer replaceBytesInRange:NSMakeRange(0, start) withBytes:NULL length:0];
+                scanOffset = buffer.length;
+            } else {
+                scanOffset = len;
+            }
+            if (buffer.length > kMaxIPCLineBytes) {
+                [buffer setLength:0];
+                scanOffset = 0;
+                discardingOversizedLine = YES;
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             [weakSelf shutdown];
@@ -855,40 +947,44 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)handleCommand:(NSDictionary *)message {
-    NSString *type = message[@"type"];
+    if (![message isKindOfClass:[NSDictionary class]]) return;
+    NSString *type = JSONString(message, @"type");
+    if (!type) return;
     if ([type isEqualToString:@"configure"]) {
         NSDictionary *config = message[@"config"];
         if (![config isKindOfClass:[NSDictionary class]]) return;
         NSDictionary *trigger = config[@"keyboardTrigger"];
-        NSDictionary *mappings = config[@"buttonMappings"];
-        NSString *hidSource = [config[@"hidSource"] isKindOfClass:[NSString class]] ? config[@"hidSource"] : @"iokit";
+        NSString *hidSource = JSONString(config, @"hidSource") ?: @"iokit";
         if ([trigger isKindOfClass:[NSDictionary class]]) {
             // Passthrough is intentionally constrained to one unmodified key.
             // The host is responsible for checking that it exactly matches the
             // input application's shortcut; the helper cannot know that setting.
-            BOOL passThrough = [trigger[@"passThrough"] boolValue];
+            BOOL passThrough = JSONBool(trigger, @"passThrough", NO);
+            BOOL captureCancelOnly = JSONBool(trigger, @"captureCancelOnly", NO);
             id rawMods = trigger[@"modifiers"];
-            NSArray *mods = [rawMods isKindOfClass:[NSArray class]] ? rawMods : @[];
+            NSArray<NSString *> *mods = JSONStringArray(trigger, @"modifiers");
             if (self.keyboardTriggerDown && ![trigger isEqualToDictionary:self.keyboardConfig]) {
                 Emit(@"keyboard_trigger_error", @{@"message": @"Release the physical trigger before changing its configuration."});
                 return;
             }
-            if (passThrough && ((rawMods && ![rawMods isKindOfClass:[NSArray class]]) || mods.count != 0 || [trigger[@"captureCancelOnly"] boolValue])) {
+            if (passThrough && ((rawMods && ![rawMods isKindOfClass:[NSArray class]]) ||
+                                ([rawMods isKindOfClass:[NSArray class]] && [(NSArray *)rawMods count] != 0) ||
+                                mods.count != 0 ||
+                                captureCancelOnly)) {
                 Emit(@"keyboard_trigger_error", @{@"message": @"Passthrough requires one unmodified key."});
                 return;
             }
             self.keyboardConfig = trigger;
         }
-        if ([mappings isKindOfClass:[NSDictionary class]]) self.buttonMappings = mappings;
         if ([hidSource isEqualToString:@"iokit"]) [self startHID];
         else [self stopHID];
         [self restartKeyboardTap];
         [self clearStuckSyntheticEscapeIfNeeded];
-        Emit(@"configured", @{@"captureCancelOnly": @([self.keyboardConfig[@"captureCancelOnly"] boolValue])});
+        Emit(@"configured", @{@"captureCancelOnly": @(JSONBool(self.keyboardConfig, @"captureCancelOnly", NO))});
     } else if ([type isEqualToString:@"cancel_snapnote_action"]) {
         // handleCommand is dispatched to the main queue. Clear pending before
         // acknowledging, so later shortcut/dot callbacks cannot execute.
-        NSString *actionId = [message[@"actionId"] isKindOfClass:[NSString class]] ? message[@"actionId"] : @"";
+        NSString *actionId = JSONString(message, @"actionId") ?: @"";
         BOOL prevented = actionId.length > 0 && [self.snapnotePendingActionId isEqualToString:actionId];
         BOOL shortcutSent = prevented && self.snapnoteShortcutSent;
         if (prevented) {
@@ -917,9 +1013,29 @@ static CGEventRef KeyboardEventCallback(
             }
         }
         if (targetCtx) {
+            if (self.keepCaptureOpen &&
+                self.capturingPeripheralUUID.length > 0 &&
+                ![self.capturingPeripheralUUID isEqualToString:targetCtx.uuidKey]) {
+                KKRemotePeripheralContext *oldCtx = self.remoteContextsByUUID[self.capturingPeripheralUUID];
+                [self cancelMicrophoneOpenTimers];
+                if (oldCtx) {
+                    if ([self.activePeripheralUUID isEqualToString:oldCtx.uuidKey]) {
+                        [self saveLegacyATVVStateToContext:oldCtx];
+                    }
+                    [self closeMicrophoneForcefullyOnContext:oldCtx];
+                    oldCtx.delayedHostOpenAwaitingAudio = NO;
+                    oldCtx.delayedHostOpenPendingCheck = NO;
+                    if ([self.activePeripheralUUID isEqualToString:oldCtx.uuidKey]) {
+                        self.isStreaming = NO;
+                        self.delayedHostOpenAwaitingAudio = NO;
+                        self.delayedHostOpenPendingCheck = NO;
+                    }
+                }
+            }
             [self activateContext:targetCtx];
             self.capturingPeripheralUUID = targetCtx.uuidKey;
         }
+        self.probePeripheralUUID = nil;
         [self clearStuckSyntheticEscapeIfNeeded];
         ATVVCaptureGate gate = self.captureGate;
         ATVVCaptureAuthorize(&gate);
@@ -969,6 +1085,7 @@ static CGEventRef KeyboardEventCallback(
         self.pendingMicrophoneOpen = NO;
         self.delayedHostOpenAwaitingAudio = NO;
         self.delayedHostOpenPendingCheck = NO;
+        self.probePeripheralUUID = nil;
         [self cancelMicrophoneOpenTimers];
         [self.keepAliveTimer invalidate];
         self.keepAliveTimer = nil;
@@ -976,9 +1093,8 @@ static CGEventRef KeyboardEventCallback(
         if (captureCtx) [self saveLegacyATVVStateToContext:captureCtx];
         self.capturingPeripheralUUID = nil;
     } else if ([type isEqualToString:@"set_escape_cancel"]) {
-        BOOL enabled = [message[@"enabled"] boolValue];
-        NSString *heldModifierKey = [message[@"heldModifierKey"] isKindOfClass:[NSString class]]
-            ? message[@"heldModifierKey"] : nil;
+        BOOL enabled = JSONBool(message, @"enabled", NO);
+        NSString *heldModifierKey = JSONString(message, @"heldModifierKey");
         uint16_t newHeldModifierKeyCode = UINT16_MAX;
         if (enabled && heldModifierKey.length > 0 && [self isModifierTriggerKey:heldModifierKey]) {
             newHeldModifierKeyCode = [self keyCodeForName:heldModifierKey];
@@ -991,7 +1107,7 @@ static CGEventRef KeyboardEventCallback(
         if (self.escapeCancelActive != enabled) {
             self.escapeCancelActive = enabled;
             self.escapeCancelDown = NO;
-            BOOL listenConfiguredTrigger = [self.keyboardConfig[@"enabled"] boolValue] || [self.keyboardConfig[@"captureCancelOnly"] boolValue];
+            BOOL listenConfiguredTrigger = JSONBool(self.keyboardConfig, @"enabled", NO) || JSONBool(self.keyboardConfig, @"captureCancelOnly", NO);
             if (enabled) {
                 if (!self.eventTap || heldModifierChanged) {
                     [self restartKeyboardTap];
@@ -999,7 +1115,7 @@ static CGEventRef KeyboardEventCallback(
                     Emit(@"keyboard_escape_cancel_ready", @{@"enabled": @YES});
                 }
             } else {
-                if (!listenConfiguredTrigger && !self.appSwitcherActive) {
+                if (!listenConfiguredTrigger && !self.appSwitcherActive && !self.appSwitcherEscapeDown) {
                     [self teardownKeyboardTap];
                 }
             }
@@ -1012,26 +1128,28 @@ static CGEventRef KeyboardEventCallback(
     } else if ([type isEqualToString:@"app_switcher_cancel"]) {
         [self finishAppSwitcher:NO];
     } else if ([type isEqualToString:@"post_key"]) {
-        NSString *target = message[@"target"];
+        NSString *target = JSONString(message, @"target");
         if ([target isEqualToString:@"snapnoteNewNote"]) {
-            NSString *actionId = [message[@"actionId"] isKindOfClass:[NSString class]] ? message[@"actionId"] : @"";
-            [self prepareSnapNoteAndTriggerGlobalNewNote:actionId shortcut:message[@"shortcut"]];
+            NSString *actionId = JSONString(message, @"actionId") ?: @"";
+            [self prepareSnapNoteAndTriggerGlobalNewNote:actionId shortcut:JSONString(message, @"shortcut")];
         } else if ([target isEqualToString:@"appleNotesNewNote"]) {
-            NSString *actionId = [message[@"actionId"] isKindOfClass:[NSString class]] ? message[@"actionId"] : @"";
-            NSString *tag = [message[@"tag"] isKindOfClass:[NSString class]] ? message[@"tag"] : @"";
+            NSString *actionId = JSONString(message, @"actionId") ?: @"";
+            NSString *tag = JSONString(message, @"tag") ?: @"";
             [self prepareAppleNotesAndCreateNewNoteWithActionId:actionId tag:tag];
         } else if ([target isEqualToString:@"typeTextAndEnter"]) {
-            NSString *text = message[@"text"];
-            [self postStringAndEnter:[text isKindOfClass:[NSString class]] ? text : @""];
+            [self postStringAndEnter:JSONString(message, @"text") ?: @""];
         } else if ([target isEqualToString:@"typeTextOnly"]) {
-            NSString *text = message[@"text"];
-            [self postStringOnly:[text isKindOfClass:[NSString class]] ? text : @""];
-        } else if ([target isKindOfClass:[NSString class]]) [self postTarget:target];
-        else if ([message[@"keyCode"] respondsToSelector:@selector(integerValue)]) {
-            [self postKeyCode:[message[@"keyCode"] unsignedShortValue] modifiers:message[@"modifiers"] ?: @[]];
+            [self postStringOnly:JSONString(message, @"text") ?: @""];
+        } else if (target != nil) {
+            [self postTarget:target];
+        } else if ([message[@"keyCode"] isKindOfClass:[NSNumber class]]) {
+            NSInteger rawKeyCode = [(NSNumber *)message[@"keyCode"] integerValue];
+            if (rawKeyCode >= 0 && rawKeyCode <= 127) {
+                [self postKeyCode:(uint16_t)rawKeyCode modifiers:JSONStringArray(message, @"modifiers")];
+            }
         }
     } else if ([type isEqualToString:@"post_key_down"] || [type isEqualToString:@"post_key_up"]) {
-        NSString *target = [message[@"target"] isKindOfClass:[NSString class]] ? message[@"target"] : nil;
+        NSString *target = JSONString(message, @"target");
         static NSDictionary<NSString *, NSNumber *> *passthroughTargets;
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
@@ -1055,14 +1173,13 @@ static CGEventRef KeyboardEventCallback(
             [self postKeyCode:keyCode keyDown:down flags:0];
         }
     } else if ([type isEqualToString:@"set_voice_key_enabled"]) {
-        BOOL enabled = message[@"enabled"] != nil ? [message[@"enabled"] boolValue] : YES;
+        BOOL enabled = JSONBool(message, @"enabled", YES);
         self.voiceKeyCaptureEnabled = enabled;
-        if (message[@"standardEnabled"] != nil || message[@"jieli011bEnabled"] != nil) {
+        if ([message[@"standardEnabled"] isKindOfClass:[NSNumber class]] ||
+            [message[@"jieli011bEnabled"] isKindOfClass:[NSNumber class]]) {
             self.hasPerProfileVoiceKeyGate = YES;
-            self.standardVoiceKeyCaptureEnabled = message[@"standardEnabled"] != nil
-                ? [message[@"standardEnabled"] boolValue] : enabled;
-            self.jieli011bVoiceKeyCaptureEnabled = message[@"jieli011bEnabled"] != nil
-                ? [message[@"jieli011bEnabled"] boolValue] : enabled;
+            self.standardVoiceKeyCaptureEnabled = JSONBool(message, @"standardEnabled", enabled);
+            self.jieli011bVoiceKeyCaptureEnabled = JSONBool(message, @"jieli011bEnabled", enabled);
         } else {
             self.hasPerProfileVoiceKeyGate = NO;
             self.standardVoiceKeyCaptureEnabled = enabled;
@@ -1077,14 +1194,17 @@ static CGEventRef KeyboardEventCallback(
             }
         }
     } else if ([type isEqualToString:@"choose_file"]) {
-        NSString *buttonId = message[@"buttonId"];
-        NSString *pickerId = message[@"pickerId"];
-        if ([buttonId isKindOfClass:[NSString class]] && [pickerId isKindOfClass:[NSString class]]) {
+        NSString *buttonId = JSONString(message, @"buttonId");
+        NSString *pickerId = JSONString(message, @"pickerId");
+        if (buttonId && pickerId) {
             [self chooseFileForButton:buttonId pickerId:pickerId];
         }
     } else if ([type isEqualToString:@"scan_remote"]) {
-        NSTimeInterval duration = [message[@"duration"] respondsToSelector:@selector(doubleValue)]
-            ? [message[@"duration"] doubleValue] : 60.0;
+        NSTimeInterval duration = 60.0;
+        if ([message[@"duration"] isKindOfClass:[NSNumber class]]) {
+            double parsed = [(NSNumber *)message[@"duration"] doubleValue];
+            if (isfinite(parsed)) duration = parsed;
+        }
         if (duration < 60.0) duration = 60.0;
         self.scanningEmitted = NO;
         if (self.central.state == CBManagerStatePoweredOn) {
@@ -1267,7 +1387,6 @@ static CGEventRef KeyboardEventCallback(
     ctx.delayedHostOpenAwaitingAudio = self.delayedHostOpenAwaitingAudio;
     ctx.delayedHostOpenPendingCheck = self.delayedHostOpenPendingCheck;
     ctx.voiceButtonPressed = self.voiceButtonPressed;
-    ctx.remappedATVVVoiceDown = self.remappedATVVVoiceDown;
     ctx.lastVoicePressUptime = self.lastVoicePressUptime;
     ctx.lastAudioStopUptime = self.lastAudioStopUptime;
     ctx.lastAudioFrameUptime = self.lastAudioFrameUptime;
@@ -1280,7 +1399,9 @@ static CGEventRef KeyboardEventCallback(
         self.activePeripheralUUID = nil;
         return;
     }
-    if (self.activePeripheralUUID.length > 0 && ![self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+    BOOL sameContext = (self.activePeripheralUUID.length > 0 &&
+                        [self.activePeripheralUUID isEqualToString:ctx.uuidKey]);
+    if (self.activePeripheralUUID.length > 0 && !sameContext) {
         KKRemotePeripheralContext *prev = self.remoteContextsByUUID[self.activePeripheralUUID];
         if (prev) {
             [self saveLegacyATVVStateToContext:prev];
@@ -1318,25 +1439,135 @@ static CGEventRef KeyboardEventCallback(
     self.requiresBtleLogRecovery = ctx.requiresBtleLogRecovery;
     self.remoteUsesDelayedHostOpenATVV = ctx.remoteUsesDelayedHostOpenATVV;
     self.hasSilent60sCutoffQuirk = ctx.hasSilent60sCutoffQuirk;
-    self.capsVersion = ctx.capsVersion;
-    self.codec = ctx.codec;
-    self.frameSize = ctx.frameSize;
-    self.streamID = ctx.streamID;
-    self.sequence = ctx.sequence;
-    self.predictor = ctx.predictor;
-    self.stepIndex = ctx.stepIndex;
-    self.previous8kSample = ctx.previous8kSample;
-    self.hasPendingSyncBeforeStart = ctx.hasPendingSyncBeforeStart;
-    self.isStreaming = ctx.isStreaming;
-    self.delayedHostOpenAwaitingAudio = ctx.delayedHostOpenAwaitingAudio;
-    self.delayedHostOpenPendingCheck = ctx.delayedHostOpenPendingCheck;
-    self.voiceButtonPressed = ctx.voiceButtonPressed;
-    self.remappedATVVVoiceDown = ctx.remappedATVVVoiceDown;
-    self.lastVoicePressUptime = ctx.lastVoicePressUptime;
-    self.lastAudioStopUptime = ctx.lastAudioStopUptime;
-    self.lastAudioFrameUptime = ctx.lastAudioFrameUptime;
-    self.audioFrameCount = ctx.audioFrameCount;
-    self.emittedAudioFrameCount = ctx.emittedAudioFrameCount;
+    if (sameContext) {
+        // Keep live self ATVV fields intact and sync them back to ctx instead of overwriting self with stale ctx fields.
+        [self saveLegacyATVVStateToContext:ctx];
+    } else {
+        self.capsVersion = ctx.capsVersion;
+        self.codec = ctx.codec;
+        self.frameSize = ctx.frameSize;
+        self.streamID = ctx.streamID;
+        self.sequence = ctx.sequence;
+        self.predictor = ctx.predictor;
+        self.stepIndex = ctx.stepIndex;
+        self.previous8kSample = ctx.previous8kSample;
+        self.hasPendingSyncBeforeStart = ctx.hasPendingSyncBeforeStart;
+        self.isStreaming = ctx.isStreaming;
+        self.delayedHostOpenAwaitingAudio = ctx.delayedHostOpenAwaitingAudio;
+        self.delayedHostOpenPendingCheck = ctx.delayedHostOpenPendingCheck;
+        self.voiceButtonPressed = ctx.voiceButtonPressed;
+        self.lastVoicePressUptime = ctx.lastVoicePressUptime;
+        self.lastAudioStopUptime = ctx.lastAudioStopUptime;
+        self.lastAudioFrameUptime = ctx.lastAudioFrameUptime;
+        self.audioFrameCount = ctx.audioFrameCount;
+        self.emittedAudioFrameCount = ctx.emittedAudioFrameCount;
+    }
+}
+
+static KKGoogleRemoteProfile KKResolveProfileFields(
+    uint16_t vendorId,
+    uint16_t productId,
+    uint16_t hidVersion,
+    BOOL hasDISPnPID,
+    uint16_t rawHidVendorId,
+    NSString *productName,
+    NSString *manufacturer,
+    NSString *disModelNumber,
+    NSString *disFirmwareRevision,
+    BOOL hidDeclaresPrivilegedInput,
+    NSInteger capsVersion,
+    NSInteger frameSize,
+    BOOL matchedViaATVV,
+    KKGoogleRemoteVariant *ioVariant,
+    KKGoogleModelFamily *outModelFamily,
+    KKGoogleDetailedVariant *outDetailedVariant,
+    BOOL *outRequiresBtleLogRecovery,
+    BOOL *ioUsesDelayedHostOpenATVV,
+    BOOL *ioHasSilent60sCutoffQuirk
+) {
+    BOOL hasATVV = matchedViaATVV || capsVersion != 0;
+    KKGoogleRemoteProfile profile = KKGoogleClassifyRemoteProfile(
+        vendorId,
+        productId,
+        hidVersion,
+        productName.UTF8String,
+        manufacturer.UTF8String,
+        disModelNumber.UTF8String,
+        disFirmwareRevision.UTF8String,
+        hidDeclaresPrivilegedInput,
+        (uint16_t)(frameSize > 0 ? frameSize : 0),
+        hasATVV
+    );
+
+    if (outModelFamily) *outModelFamily = profile.modelFamily;
+    if (outDetailedVariant) *outDetailedVariant = profile.detailedVariant;
+    if (ioVariant && profile.legacyVariant != KKGoogleRemoteVariantUnknown) {
+        *ioVariant = profile.legacyVariant;
+    }
+    if (outRequiresBtleLogRecovery) *outRequiresBtleLogRecovery = profile.requiresBtleLogRecovery;
+
+    KKGoogleRemoteVariant effectiveVariant = ioVariant ? *ioVariant : profile.legacyVariant;
+    if (profile.usesDelayedHostOpenATVV ||
+        effectiveVariant == KKGoogleRemoteVariantConsumerCloneB ||
+        (capsVersion == KK_ATVV_VERSION_1_0 && frameSize == 247)) {
+        if (ioUsesDelayedHostOpenATVV) *ioUsesDelayedHostOpenATVV = YES;
+        if (ioHasSilent60sCutoffQuirk) *ioHasSilent60sCutoffQuirk = YES;
+    } else if (capsVersion != 0 || rawHidVendorId != 0 || hasDISPnPID) {
+        if (ioUsesDelayedHostOpenATVV) *ioUsesDelayedHostOpenATVV = NO;
+        if (ioHasSilent60sCutoffQuirk) *ioHasSilent60sCutoffQuirk = NO;
+    }
+
+    return profile;
+}
+
+static NSDictionary *KKBuildDeviceMetadataPayload(
+    KKGoogleRemoteProfile profile,
+    NSString *peripheralUuid,
+    NSString *name,
+    NSString *manufacturer,
+    NSString *disModelNumber,
+    NSString *disFirmwareRevision,
+    NSString *disHardwareRevision,
+    uint16_t vendorId,
+    uint16_t productId,
+    BOOL hasVersion,
+    uint16_t hidVersion,
+    NSInteger capsVersion,
+    NSInteger frameSize,
+    NSInteger codec,
+    BOOL includeATVV
+) {
+    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
+
+    if (peripheralUuid.length > 0) payload[@"peripheralUuid"] = peripheralUuid;
+    if (name.length > 0) payload[@"name"] = name;
+
+    if (profile.modelFamily != KKGoogleModelFamilyUnknown) {
+        payload[@"modelFamily"] = @(KKGoogleModelFamilyName(profile.modelFamily));
+    }
+    if (profile.detailedVariant != KKGoogleDetailedVariantUnknown) {
+        payload[@"variant"] = @(KKGoogleDetailedVariantName(profile.detailedVariant));
+    }
+
+    if (manufacturer.length > 0) payload[@"manufacturer"] = manufacturer;
+    if (disModelNumber.length > 0) payload[@"modelNumber"] = disModelNumber;
+    if (disFirmwareRevision.length > 0) payload[@"firmwareRevision"] = disFirmwareRevision;
+    if (disHardwareRevision.length > 0) payload[@"hardwareRevision"] = disHardwareRevision;
+
+    if (vendorId != 0) payload[@"vendorId"] = @(vendorId);
+    if (productId != 0) payload[@"productId"] = @(productId);
+    if (hasVersion) payload[@"hidVersion"] = @(hidVersion);
+
+    payload[@"requiresBtleLogRecovery"] = @(profile.requiresBtleLogRecovery);
+
+    if (capsVersion != 0) {
+        payload[@"protocolVersion"] = capsVersion == 0x0100 ? @"1.0" : @"0.4";
+        payload[@"frameSize"] = @(frameSize);
+        if (includeATVV) {
+            payload[@"sampleRate"] = @(codec == 0x02 ? 16000 : 8000);
+        }
+    }
+    return [payload copy];
 }
 
 - (KKGoogleRemoteProfile)recomputeProfileForContext:(KKRemotePeripheralContext *)ctx {
@@ -1345,37 +1576,42 @@ static CGEventRef KeyboardEventCallback(
     uint16_t hidVersion = ctx.hasDISPnPID ? ctx.disHIDVersion : ctx.hidVersionNumber;
     NSString *productName = ctx.peripheral.name.length > 0 ? ctx.peripheral.name : ctx.hidProductName;
     NSString *manufacturer = ctx.disManufacturerName.length > 0 ? ctx.disManufacturerName : ctx.hidManufacturerName;
-    BOOL hasATVV = ctx.matchedViaATVV || ctx.capsVersion != 0;
 
-    KKGoogleRemoteProfile profile = KKGoogleClassifyRemoteProfile(
+    KKGoogleRemoteVariant variant = ctx.remoteVariant;
+    KKGoogleModelFamily modelFamily = ctx.remoteModelFamily;
+    KKGoogleDetailedVariant detailedVariant = ctx.remoteDetailedVariant;
+    BOOL requiresBtleLogRecovery = ctx.requiresBtleLogRecovery;
+    BOOL usesDelayedHostOpenATVV = ctx.remoteUsesDelayedHostOpenATVV;
+    BOOL hasSilent60sCutoffQuirk = ctx.hasSilent60sCutoffQuirk;
+
+    KKGoogleRemoteProfile profile = KKResolveProfileFields(
         vendorId,
         productId,
         hidVersion,
-        productName.UTF8String,
-        manufacturer.UTF8String,
-        ctx.disModelNumber.UTF8String,
-        ctx.disFirmwareRevision.UTF8String,
+        ctx.hasDISPnPID,
+        ctx.hidVendorID,
+        productName,
+        manufacturer,
+        ctx.disModelNumber,
+        ctx.disFirmwareRevision,
         ctx.hidDeclaresPrivilegedInput,
-        (uint16_t)(ctx.frameSize > 0 ? ctx.frameSize : 0),
-        hasATVV
+        ctx.capsVersion,
+        ctx.frameSize,
+        ctx.matchedViaATVV,
+        &variant,
+        &modelFamily,
+        &detailedVariant,
+        &requiresBtleLogRecovery,
+        &usesDelayedHostOpenATVV,
+        &hasSilent60sCutoffQuirk
     );
 
-    ctx.remoteModelFamily = profile.modelFamily;
-    ctx.remoteDetailedVariant = profile.detailedVariant;
-    if (profile.legacyVariant != KKGoogleRemoteVariantUnknown) {
-        ctx.remoteVariant = profile.legacyVariant;
-    }
-    ctx.requiresBtleLogRecovery = profile.requiresBtleLogRecovery;
-
-    if (profile.usesDelayedHostOpenATVV ||
-        ctx.remoteVariant == KKGoogleRemoteVariantConsumerCloneB ||
-        (ctx.capsVersion == KK_ATVV_VERSION_1_0 && ctx.frameSize == 247)) {
-        ctx.remoteUsesDelayedHostOpenATVV = YES;
-        ctx.hasSilent60sCutoffQuirk = YES;
-    } else if (ctx.capsVersion != 0 || ctx.hidVendorID != 0 || ctx.hasDISPnPID) {
-        ctx.remoteUsesDelayedHostOpenATVV = NO;
-        ctx.hasSilent60sCutoffQuirk = NO;
-    }
+    ctx.remoteVariant = variant;
+    ctx.remoteModelFamily = modelFamily;
+    ctx.remoteDetailedVariant = detailedVariant;
+    ctx.requiresBtleLogRecovery = requiresBtleLogRecovery;
+    ctx.remoteUsesDelayedHostOpenATVV = usesDelayedHostOpenATVV;
+    ctx.hasSilent60sCutoffQuirk = hasSilent60sCutoffQuirk;
 
     if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
         self.remoteModelFamily = ctx.remoteModelFamily;
@@ -1391,43 +1627,27 @@ static CGEventRef KeyboardEventCallback(
 
 - (NSDictionary *)metadataPayloadForContext:(KKRemotePeripheralContext *)ctx includeATVV:(BOOL)includeATVV {
     KKGoogleRemoteProfile profile = [self recomputeProfileForContext:ctx];
-    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
-
-    if (ctx.uuidKey.length > 0) payload[@"peripheralUuid"] = ctx.uuidKey;
-    NSString *name = ctx.peripheral.name.length > 0 ? ctx.peripheral.name : ctx.hidProductName;
-    if (name.length > 0) payload[@"name"] = name;
-
-    if (profile.modelFamily != KKGoogleModelFamilyUnknown) {
-        payload[@"modelFamily"] = @(KKGoogleModelFamilyName(profile.modelFamily));
-    }
-    if (profile.detailedVariant != KKGoogleDetailedVariantUnknown) {
-        payload[@"variant"] = @(KKGoogleDetailedVariantName(profile.detailedVariant));
-    }
-
-    NSString *manufacturer = ctx.disManufacturerName.length > 0 ? ctx.disManufacturerName : ctx.hidManufacturerName;
-    if (manufacturer.length > 0) payload[@"manufacturer"] = manufacturer;
-    if (ctx.disModelNumber.length > 0) payload[@"modelNumber"] = ctx.disModelNumber;
-    if (ctx.disFirmwareRevision.length > 0) payload[@"firmwareRevision"] = ctx.disFirmwareRevision;
-    if (ctx.disHardwareRevision.length > 0) payload[@"hardwareRevision"] = ctx.disHardwareRevision;
-
     uint16_t vendorId = ctx.hasDISPnPID ? ctx.disVendorID : ctx.hidVendorID;
     uint16_t productId = ctx.hasDISPnPID ? ctx.disProductID : ctx.hidProductID;
     BOOL hasVersion = ctx.hasDISPnPID || ctx.hasHIDVersionNumber;
     uint16_t hidVersion = ctx.hasDISPnPID ? ctx.disHIDVersion : ctx.hidVersionNumber;
-    if (vendorId != 0) payload[@"vendorId"] = @(vendorId);
-    if (productId != 0) payload[@"productId"] = @(productId);
-    if (hasVersion) payload[@"hidVersion"] = @(hidVersion);
-
-    payload[@"requiresBtleLogRecovery"] = @(profile.requiresBtleLogRecovery);
-
-    if (ctx.capsVersion != 0) {
-        payload[@"protocolVersion"] = ctx.capsVersion == 0x0100 ? @"1.0" : @"0.4";
-        payload[@"frameSize"] = @(ctx.frameSize);
-        if (includeATVV) {
-            payload[@"sampleRate"] = @(ctx.codec == 0x02 ? 16000 : 8000);
-        }
-    }
-    return [payload copy];
+    return KKBuildDeviceMetadataPayload(
+        profile,
+        ctx.uuidKey,
+        ctx.peripheral.name.length > 0 ? ctx.peripheral.name : ctx.hidProductName,
+        ctx.disManufacturerName.length > 0 ? ctx.disManufacturerName : ctx.hidManufacturerName,
+        ctx.disModelNumber,
+        ctx.disFirmwareRevision,
+        ctx.disHardwareRevision,
+        vendorId,
+        productId,
+        hasVersion,
+        hidVersion,
+        ctx.capsVersion,
+        ctx.frameSize,
+        ctx.codec,
+        includeATVV
+    );
 }
 
 - (KKGoogleRemoteProfile)recomputeResolvedRemoteProfile {
@@ -1436,82 +1656,69 @@ static CGEventRef KeyboardEventCallback(
     uint16_t hidVersion = self.hasDISPnPID ? self.disHIDVersion : self.hidVersionNumber;
     NSString *productName = self.peripheral.name.length > 0 ? self.peripheral.name : self.hidProductName;
     NSString *manufacturer = self.disManufacturerName.length > 0 ? self.disManufacturerName : self.hidManufacturerName;
-    BOOL hasATVV = self.peripheralMatchedViaATVV || self.capsVersion != 0;
 
-    KKGoogleRemoteProfile profile = KKGoogleClassifyRemoteProfile(
+    KKGoogleRemoteVariant variant = self.remoteVariant;
+    KKGoogleModelFamily modelFamily = self.remoteModelFamily;
+    KKGoogleDetailedVariant detailedVariant = self.remoteDetailedVariant;
+    BOOL requiresBtleLogRecovery = self.requiresBtleLogRecovery;
+    BOOL usesDelayedHostOpenATVV = self.remoteUsesDelayedHostOpenATVV;
+    BOOL hasSilent60sCutoffQuirk = self.hasSilent60sCutoffQuirk;
+
+    KKGoogleRemoteProfile profile = KKResolveProfileFields(
         vendorId,
         productId,
         hidVersion,
-        productName.UTF8String,
-        manufacturer.UTF8String,
-        self.disModelNumber.UTF8String,
-        self.disFirmwareRevision.UTF8String,
+        self.hasDISPnPID,
+        self.hidVendorID,
+        productName,
+        manufacturer,
+        self.disModelNumber,
+        self.disFirmwareRevision,
         self.hidDeclaresPrivilegedInput,
-        (uint16_t)(self.frameSize > 0 ? self.frameSize : 0),
-        hasATVV
+        self.capsVersion,
+        self.frameSize,
+        self.peripheralMatchedViaATVV,
+        &variant,
+        &modelFamily,
+        &detailedVariant,
+        &requiresBtleLogRecovery,
+        &usesDelayedHostOpenATVV,
+        &hasSilent60sCutoffQuirk
     );
 
-    self.remoteModelFamily = profile.modelFamily;
-    self.remoteDetailedVariant = profile.detailedVariant;
-    if (profile.legacyVariant != KKGoogleRemoteVariantUnknown) {
-        self.remoteVariant = profile.legacyVariant;
-    }
-    self.requiresBtleLogRecovery = profile.requiresBtleLogRecovery;
-
-    if (profile.usesDelayedHostOpenATVV ||
-        self.remoteVariant == KKGoogleRemoteVariantConsumerCloneB ||
-        (self.capsVersion == KK_ATVV_VERSION_1_0 && self.frameSize == 247)) {
-        self.remoteUsesDelayedHostOpenATVV = YES;
-        self.hasSilent60sCutoffQuirk = YES;
-    } else if (self.capsVersion != 0) {
-        self.remoteUsesDelayedHostOpenATVV = NO;
-        self.hasSilent60sCutoffQuirk = NO;
-    }
+    self.remoteVariant = variant;
+    self.remoteModelFamily = modelFamily;
+    self.remoteDetailedVariant = detailedVariant;
+    self.requiresBtleLogRecovery = requiresBtleLogRecovery;
+    self.remoteUsesDelayedHostOpenATVV = usesDelayedHostOpenATVV;
+    self.hasSilent60sCutoffQuirk = hasSilent60sCutoffQuirk;
 
     return profile;
 }
 
 - (NSDictionary *)currentDeviceMetadataPayloadIncludingATVV:(BOOL)includeATVV {
     KKGoogleRemoteProfile profile = [self recomputeResolvedRemoteProfile];
-    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
-
-    NSString *peripheralUuid = self.peripheral.identifier.UUIDString;
-    if (peripheralUuid.length > 0) payload[@"peripheralUuid"] = peripheralUuid;
-
-    NSString *name = self.peripheral.name.length > 0 ? self.peripheral.name : self.hidProductName;
-    if (name.length > 0) payload[@"name"] = name;
-
-    if (profile.modelFamily != KKGoogleModelFamilyUnknown) {
-        payload[@"modelFamily"] = @(KKGoogleModelFamilyName(profile.modelFamily));
-    }
-    if (profile.detailedVariant != KKGoogleDetailedVariantUnknown) {
-        payload[@"variant"] = @(KKGoogleDetailedVariantName(profile.detailedVariant));
-    }
-
-    NSString *manufacturer = self.disManufacturerName.length > 0 ? self.disManufacturerName : self.hidManufacturerName;
-    if (manufacturer.length > 0) payload[@"manufacturer"] = manufacturer;
-    if (self.disModelNumber.length > 0) payload[@"modelNumber"] = self.disModelNumber;
-    if (self.disFirmwareRevision.length > 0) payload[@"firmwareRevision"] = self.disFirmwareRevision;
-    if (self.disHardwareRevision.length > 0) payload[@"hardwareRevision"] = self.disHardwareRevision;
-
     uint16_t vendorId = self.hasDISPnPID ? self.disVendorID : self.hidVendorID;
     uint16_t productId = self.hasDISPnPID ? self.disProductID : self.hidProductID;
     BOOL hasVersion = self.hasDISPnPID || self.hasHIDVersionNumber;
     uint16_t hidVersion = self.hasDISPnPID ? self.disHIDVersion : self.hidVersionNumber;
-    if (vendorId != 0) payload[@"vendorId"] = @(vendorId);
-    if (productId != 0) payload[@"productId"] = @(productId);
-    if (hasVersion) payload[@"hidVersion"] = @(hidVersion);
-
-    payload[@"requiresBtleLogRecovery"] = @(profile.requiresBtleLogRecovery);
-
-    if (self.capsVersion != 0) {
-        payload[@"protocolVersion"] = self.capsVersion == 0x0100 ? @"1.0" : @"0.4";
-        payload[@"frameSize"] = @(self.frameSize);
-        if (includeATVV) {
-            payload[@"sampleRate"] = @(self.codec == 0x02 ? 16000 : 8000);
-        }
-    }
-    return [payload copy];
+    return KKBuildDeviceMetadataPayload(
+        profile,
+        self.peripheral.identifier.UUIDString,
+        self.peripheral.name.length > 0 ? self.peripheral.name : self.hidProductName,
+        self.disManufacturerName.length > 0 ? self.disManufacturerName : self.hidManufacturerName,
+        self.disModelNumber,
+        self.disFirmwareRevision,
+        self.disHardwareRevision,
+        vendorId,
+        productId,
+        hasVersion,
+        hidVersion,
+        self.capsVersion,
+        self.frameSize,
+        self.codec,
+        includeATVV
+    );
 }
 
 - (NSDictionary *)hidConnectedPayloadForVendorId:(uint16_t)vendorId
@@ -1572,6 +1779,10 @@ static CGEventRef KeyboardEventCallback(
 
 - (BOOL)configureMatchedHIDDevice:(IOHIDDeviceRef)device metadataOut:(NSDictionary **)metadataOut {
     if (!device) return NO;
+    NSValue *deviceKey = [NSValue valueWithPointer:device];
+    if ([self.matchedHIDDevices containsObject:deviceKey]) {
+        return NO;
+    }
     id rawVendor = (__bridge id)IOHIDDeviceGetProperty(device, CFSTR(kIOHIDVendorIDKey));
     id rawProduct = (__bridge id)IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductIDKey));
     id rawVersion = (__bridge id)IOHIDDeviceGetProperty(device, CFSTR(kIOHIDVersionNumberKey));
@@ -1642,7 +1853,6 @@ static CGEventRef KeyboardEventCallback(
     NSDictionary *hidPayload = [mutablePayload copy];
     if (metadataOut) *metadataOut = hidPayload;
 
-    NSValue *deviceKey = [NSValue valueWithPointer:device];
     [self.matchedHIDDevices addObject:deviceKey];
     NSMutableDictionary *storedMeta = [hidPayload mutableCopy];
     storedMeta[@"privileged"] = @(privileged);
@@ -1650,6 +1860,7 @@ static CGEventRef KeyboardEventCallback(
 
     if (ctx) {
         [ctx.hidDeviceKeys addObject:deviceKey];
+        ctx.hadHIDDevice = YES;
         BOOL keepExistingClone = (ctx.remoteVariant == KKGoogleRemoteVariantConsumerCloneB &&
                                   profile.legacyVariant != KKGoogleRemoteVariantConsumerCloneB &&
                                   ctx.hidVendorID == vendorId &&
@@ -1690,7 +1901,10 @@ static CGEventRef KeyboardEventCallback(
         return YES;
     }
     IOReturn seizeResult = IOHIDDeviceOpen(device, kIOHIDOptionsTypeSeizeDevice);
-    if (seizeResult != kIOReturnSuccess) {
+    if (seizeResult == kIOReturnSuccess) {
+        CFRetain(device);
+        [self.seizedHIDDevices addObject:deviceKey];
+    } else {
         Log([NSString stringWithFormat:@"IOHIDDeviceOpen(seize) returned 0x%08X; falling back to shared mode", (uint32_t)seizeResult]);
         IOReturn fallbackResult = IOHIDDeviceOpen(device, kIOHIDOptionsTypeNone);
         if (fallbackResult != kIOReturnSuccess) {
@@ -1706,6 +1920,10 @@ static CGEventRef KeyboardEventCallback(
         NSValue *deviceKey = [NSValue valueWithPointer:device];
         if (![self.matchedHIDDevices containsObject:deviceKey]) {
             return;
+        }
+        if ([self.seizedHIDDevices containsObject:deviceKey]) {
+            [self.seizedHIDDevices removeObject:deviceKey];
+            CFRelease(device);
         }
         NSDictionary *storedMeta = self.matchedHIDMetadataByDevice[deviceKey];
         removedUUID = NormalizedUUIDString(storedMeta[@"peripheralUuid"]);
@@ -1831,6 +2049,14 @@ static CGEventRef KeyboardEventCallback(
 - (void)stopHID {
     [self releaseAllHeldPassthroughKeys];
     if (!self.hidManager) return;
+    for (NSValue *deviceKey in [self.seizedHIDDevices copy]) {
+        IOHIDDeviceRef dev = (IOHIDDeviceRef)deviceKey.pointerValue;
+        if (dev) {
+            IOHIDDeviceClose(dev, kIOHIDOptionsTypeNone);
+            CFRelease(dev);
+        }
+    }
+    [self.seizedHIDDevices removeAllObjects];
     IOHIDManagerUnscheduleFromRunLoop(self.hidManager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
     IOHIDManagerClose(self.hidManager, kIOHIDOptionsTypeNone);
     CFRelease(self.hidManager);
@@ -1892,20 +2118,53 @@ static CGEventRef KeyboardEventCallback(
     }
     NSArray<KKRemotePeripheralContext *> *contexts = [self.remoteContextsByUUID.allValues copy];
     if (contexts.count > 0) {
-        [self resetATVVState];
-        self.capturingPeripheralUUID = nil;
-        self.activePeripheralUUID = nil;
-        self.peripheral = nil;
+        NSMutableArray<KKRemotePeripheralContext *> *hidContexts = [NSMutableArray array];
         for (KKRemotePeripheralContext *ctx in contexts) {
+            if (ctx.hadHIDDevice || ctx.hidDeviceKeys.count > 0) {
+                [hidContexts addObject:ctx];
+            }
+        }
+        if (hidContexts.count == 0) {
+            return;
+        }
+        BOOL activeReleased = NO;
+        for (KKRemotePeripheralContext *ctx in hidContexts) {
+            NSString *uuidKey = ctx.uuidKey;
+            if (self.capturingPeripheralUUID.length > 0 && [self.capturingPeripheralUUID isEqualToString:uuidKey]) {
+                ATVVCaptureGate gate = self.captureGate;
+                ATVVCaptureDisable(&gate);
+                self.captureGate = gate;
+                self.keepCaptureOpen = NO;
+                [self cancelMicrophoneOpenTimers];
+                [self.keepAliveTimer invalidate];
+                self.keepAliveTimer = nil;
+                self.capturingPeripheralUUID = nil;
+            }
+            if (self.probePeripheralUUID.length > 0 && [self.probePeripheralUUID isEqualToString:uuidKey]) {
+                ATVVCaptureGate gate = self.captureGate;
+                if (gate.probing && !gate.authorized) {
+                    ATVVCaptureDisable(&gate);
+                    self.captureGate = gate;
+                }
+                self.probePeripheralUUID = nil;
+            }
+            if ([self.activePeripheralUUID isEqualToString:uuidKey]) {
+                activeReleased = YES;
+                self.activePeripheralUUID = nil;
+            }
             CBPeripheral *current = ctx.peripheral;
             [ctx resetBLEAndATVVState];
             ctx.peripheral = nil;
+            ctx.hadHIDDevice = NO;
+            [self.remoteContextsByUUID removeObjectForKey:uuidKey];
             if (current) {
                 [self.central cancelPeripheralConnection:current];
-                Emit(@"ble_disconnected", @{@"message": @"", @"peripheralUuid": ctx.uuidKey});
+                Emit(@"ble_disconnected", @{@"message": @"", @"peripheralUuid": uuidKey});
             }
         }
-        [self.remoteContextsByUUID removeAllObjects];
+        if (activeReleased) {
+            [self promoteFallbackActiveContextExcluding:nil];
+        }
         return;
     }
     if (self.peripheral) {
@@ -1915,10 +2174,6 @@ static CGEventRef KeyboardEventCallback(
         [self.central cancelPeripheralConnection:current];
         Emit(@"ble_disconnected", @{@"message": @""});
     }
-}
-
-- (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode {
-    [self emitButtonDownAndTriggerDiscoveryForCanonicalCode:canonicalCode peripheralUUID:nil];
 }
 
 - (void)emitButtonDownAndTriggerDiscoveryForCanonicalCode:(uint8_t)canonicalCode peripheralUUID:(NSString *)peripheralUUID {
@@ -2203,10 +2458,6 @@ static CGEventRef KeyboardEventCallback(
 
 - (CBPeripheral *)retrieveKnownChromecastPeripheral {
     return [self retrieveKnownChromecastPeripherals].firstObject;
-}
-
-- (void)rememberChromecastPeripheral:(CBPeripheral *)peripheral {
-    [self rememberChromecastPeripheral:peripheral atvvVerified:NO];
 }
 
 - (void)rememberChromecastPeripheral:(CBPeripheral *)peripheral atvvVerified:(BOOL)atvvVerified {
@@ -2542,8 +2793,7 @@ static CGEventRef KeyboardEventCallback(
     [self cancelMicrophoneOpenTimers];
     [self.keepAliveTimer invalidate];
     self.keepAliveTimer = nil;
-    self.capabilityHandshakeGeneration++;
-    self.connectAttemptGeneration++;
+    self.probePeripheralUUID = nil;
     self.connectAttemptPending = NO;
     self.capabilityRequestOutstanding = NO;
     self.audioNotificationReady = NO;
@@ -2611,7 +2861,8 @@ static CGEventRef KeyboardEventCallback(
     ctx.matchedViaATVV = matchedViaATVV;
     peripheral.delegate = self;
 
-    if (self.activePeripheralUUID.length == 0) {
+    if (self.activePeripheralUUID.length == 0 || [self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
+        self.activePeripheralUUID = nil;
         [self activateContext:ctx];
     }
 
@@ -2619,7 +2870,6 @@ static CGEventRef KeyboardEventCallback(
     if (peripheral.state == CBPeripheralStateConnected) {
         ctx.connectAttemptPending = NO;
         ctx.connectAttemptGeneration++;
-        self.scanRetryCount = 0;
         [self rememberChromecastPeripheral:peripheral atvvVerified:ctx.matchedViaATVV];
         Emit(@"ble_connected", @{@"name": displayName, @"peripheralUuid": ctx.uuidKey});
         if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
@@ -2653,12 +2903,21 @@ static CGEventRef KeyboardEventCallback(
         currentCtx.connectAttemptPending = NO;
         Emit(@"device_error", @{@"message": @"Bluetooth connection timed out; retrying", @"peripheralUuid": uuidKey});
         [helper.central cancelPeripheralConnection:peripheral];
+        if (helper.probePeripheralUUID.length > 0 && [helper.probePeripheralUUID isEqualToString:uuidKey]) {
+            ATVVCaptureGate gate = helper.captureGate;
+            if (gate.probing && !gate.authorized) {
+                ATVVCaptureDisable(&gate);
+                helper.captureGate = gate;
+            }
+            helper.probePeripheralUUID = nil;
+        }
         [currentCtx resetBLEAndATVVState];
         currentCtx.peripheral = nil;
         if (currentCtx.hidDeviceKeys.count == 0) {
             [helper.remoteContextsByUUID removeObjectForKey:uuidKey];
         }
         if ([helper.activePeripheralUUID isEqualToString:uuidKey]) {
+            helper.activePeripheralUUID = nil;
             [helper promoteFallbackActiveContextExcluding:uuidKey];
         }
         [helper retryScan];
@@ -2670,7 +2929,6 @@ static CGEventRef KeyboardEventCallback(
     if (!ctx || self.stopped) return;
     ctx.connectAttemptPending = NO;
     ctx.connectAttemptGeneration++;
-    self.scanRetryCount = 0;
     [self rememberChromecastPeripheral:peripheral atvvVerified:ctx.matchedViaATVV];
     NSString *displayName = peripheral.name.length > 0 ? peripheral.name : @"Chromecast Voice Remote";
     Emit(@"ble_connected", @{@"name": displayName, @"peripheralUuid": ctx.uuidKey});
@@ -2696,12 +2954,21 @@ static CGEventRef KeyboardEventCallback(
     KKRemotePeripheralContext *ctx = [self contextForPeripheral:peripheral];
     if (!ctx) return;
     NSString *uuidKey = ctx.uuidKey;
+    if (self.probePeripheralUUID.length > 0 && [self.probePeripheralUUID isEqualToString:uuidKey]) {
+        ATVVCaptureGate gate = self.captureGate;
+        if (gate.probing && !gate.authorized) {
+            ATVVCaptureDisable(&gate);
+            self.captureGate = gate;
+        }
+        self.probePeripheralUUID = nil;
+    }
     [ctx resetBLEAndATVVState];
     ctx.peripheral = nil;
     if (ctx.hidDeviceKeys.count == 0) {
         [self.remoteContextsByUUID removeObjectForKey:uuidKey];
     }
     if ([self.activePeripheralUUID isEqualToString:uuidKey]) {
+        self.activePeripheralUUID = nil;
         [self promoteFallbackActiveContextExcluding:uuidKey];
     }
     Emit(@"device_error", @{
@@ -2728,6 +2995,14 @@ static CGEventRef KeyboardEventCallback(
         self.keepCaptureOpen = NO;
         self.capturingPeripheralUUID = nil;
     }
+    if (self.probePeripheralUUID.length > 0 && [self.probePeripheralUUID isEqualToString:uuidKey]) {
+        ATVVCaptureGate gate = self.captureGate;
+        if (gate.probing && !gate.authorized) {
+            ATVVCaptureDisable(&gate);
+            self.captureGate = gate;
+        }
+        self.probePeripheralUUID = nil;
+    }
     [ctx resetBLEAndATVVState];
     ctx.peripheral = nil;
     if (ctx.hidDeviceKeys.count == 0) {
@@ -2736,6 +3011,7 @@ static CGEventRef KeyboardEventCallback(
         [self recomputeProfileForContext:ctx];
     }
     if ([self.activePeripheralUUID isEqualToString:uuidKey]) {
+        self.activePeripheralUUID = nil;
         [self promoteFallbackActiveContextExcluding:uuidKey];
     }
     Emit(@"ble_disconnected", @{
@@ -3085,7 +3361,15 @@ static CGEventRef KeyboardEventCallback(
 
     NSDictionary *payload = [self metadataPayloadForContext:ctx includeATVV:YES];
     if ([self.activePeripheralUUID isEqualToString:ctx.uuidKey]) {
-        [self activateContext:ctx];
+        self.capsVersion = ctx.capsVersion;
+        self.codec = ctx.codec;
+        self.frameSize = ctx.frameSize;
+        self.delayedHostOpenAwaitingAudio = ctx.delayedHostOpenAwaitingAudio;
+        self.delayedHostOpenPendingCheck = ctx.delayedHostOpenPendingCheck;
+        self.predictor = ctx.predictor;
+        self.stepIndex = ctx.stepIndex;
+        self.sequence = ctx.sequence;
+        self.capabilityRequestOutstanding = ctx.capabilityRequestOutstanding;
     }
     Emit(@"device_ready", payload);
     if (self.capturingPeripheralUUID.length > 0 &&
@@ -3389,7 +3673,6 @@ static CGEventRef KeyboardEventCallback(
     self.stepIndex = 0;
     self.sequence = 0;
     self.capabilityRequestOutstanding = NO;
-    self.capabilityHandshakeGeneration++;
 #ifdef KKMIC_HELPER_TESTING
     if (gTestingHelper == self) {
         _testATVVReady = YES;
@@ -3399,17 +3682,14 @@ static CGEventRef KeyboardEventCallback(
     if (self.pendingMicrophoneOpen || self.keepCaptureOpen) [self openMicrophone];
 }
 
-- (NSArray<NSNumber *> *)decodeBytes:(NSData *)data {
-    NSMutableArray<NSNumber *> *output = [NSMutableArray arrayWithCapacity:data.length * 2];
-    const uint8_t *bytes = data.bytes;
+- (void)decodeADPCMBytes:(const uint8_t *)bytes length:(NSUInteger)length intoSamples:(int16_t *)output {
     ATVVADPCMState state = {(int32_t)self.predictor, (int)self.stepIndex};
-    for (NSUInteger i = 0; i < data.length; i++) {
-        [output addObject:@(ATVVADPCMDecodeNibble((bytes[i] >> 4) & 0x0F, &state))];
-        [output addObject:@(ATVVADPCMDecodeNibble(bytes[i] & 0x0F, &state))];
+    for (NSUInteger i = 0; i < length; i++) {
+        output[i * 2] = ATVVADPCMDecodeNibble((bytes[i] >> 4) & 0x0F, &state);
+        output[i * 2 + 1] = ATVVADPCMDecodeNibble(bytes[i] & 0x0F, &state);
     }
     self.predictor = state.predictor;
     self.stepIndex = state.stepIndex;
-    return output;
 }
 
 - (void)decodeAudio:(NSData *)data {
@@ -3418,28 +3698,38 @@ static CGEventRef KeyboardEventCallback(
     if (self.audioFrameCount == 1 || self.audioFrameCount % 100 == 0) {
         Emit(@"audio_stream_progress", @{@"frames": @(self.audioFrameCount), @"bytes": @(data.length)});
     }
-    NSArray<NSNumber *> *samples = nil;
     uint16_t frameSequence = self.sequence;
+    NSMutableData *sampleData = nil;
+    NSUInteger sampleCount = 0;
     if (self.capsVersion == 0x0004) {
         if (data.length != self.frameSize || data.length < 6) return;
         const uint8_t *b = data.bytes;
         frameSequence = (uint16_t)b[0] << 8 | b[1];
         self.predictor = (int16_t)((uint16_t)b[3] << 8 | b[4]);
         self.stepIndex = MIN(88, b[5]);
-        NSMutableArray<NSNumber *> *frame = [NSMutableArray arrayWithObject:@((int16_t)self.predictor)];
-        NSData *payload = [data subdataWithRange:NSMakeRange(6, data.length - 6)];
-        [frame addObjectsFromArray:[self decodeBytes:payload]];
-        samples = frame;
+        NSUInteger payloadLen = data.length - 6;
+        sampleCount = 1 + payloadLen * 2;
+        sampleData = [NSMutableData dataWithLength:sampleCount * sizeof(int16_t)];
+        int16_t *samples = (int16_t *)sampleData.mutableBytes;
+        samples[0] = (int16_t)self.predictor;
+        [self decodeADPCMBytes:(b + 6) length:payloadLen intoSamples:(samples + 1)];
     } else {
-        samples = [self decodeBytes:data];
+        sampleCount = data.length * 2;
+        if (sampleCount == 0) return;
+        sampleData = [NSMutableData dataWithLength:sampleCount * sizeof(int16_t)];
+        int16_t *samples = (int16_t *)sampleData.mutableBytes;
+        [self decodeADPCMBytes:(const uint8_t *)data.bytes length:data.length intoSamples:samples];
         self.sequence++;
     }
-    [self emitPCMSamples:samples sequence:frameSequence inputRate:(self.codec == 0x02 ? 16000 : 8000)];
+    [self emitPCMSamples:(const int16_t *)sampleData.bytes
+                   count:sampleCount
+                sequence:frameSequence
+               inputRate:(self.codec == 0x02 ? 16000 : 8000)];
 }
 
-- (void)emitPCMSamples:(NSArray<NSNumber *> *)samples sequence:(uint16_t)sequence inputRate:(NSInteger)inputRate {
+- (void)emitPCMSamples:(const int16_t *)samples count:(NSUInteger)count sequence:(uint16_t)sequence inputRate:(NSInteger)inputRate {
     ATVVCaptureGate gate = self.captureGate;
-    if (samples.count == 0 || !ATVVCaptureMayEmit(&gate)) return;
+    if (!samples || count == 0 || !ATVVCaptureMayEmit(&gate)) return;
     self.emittedAudioFrameCount++;
     self.lastAudioFrameUptime = NSProcessInfo.processInfo.systemUptime;
     self.delayedHostOpenAwaitingAudio = NO;
@@ -3450,27 +3740,30 @@ static CGEventRef KeyboardEventCallback(
     self.micOpenWatchdogTimer = nil;
     self.micOpenRetryCount = 0;
     [self armAudioStallWatchdogIfNeeded];
-    NSMutableArray<NSNumber *> *output = [NSMutableArray arrayWithCapacity:inputRate == 8000 ? samples.count * 2 : samples.count];
+
+    NSMutableData *pcm = nil;
     if (inputRate == 16000) {
-        [output addObjectsFromArray:samples];
+        pcm = [NSMutableData dataWithLength:count * 2];
+        uint8_t *bytes = (uint8_t *)pcm.mutableBytes;
+        for (NSUInteger i = 0; i < count; i++) {
+            uint16_t bits = (uint16_t)samples[i];
+            bytes[i * 2] = (uint8_t)(bits & 0xFF);
+            bytes[i * 2 + 1] = (uint8_t)((bits >> 8) & 0xFF);
+        }
     } else {
-        NSMutableData *inputData = [NSMutableData dataWithLength:samples.count * sizeof(int16_t)];
-        int16_t *input = inputData.mutableBytes;
-        for (NSUInteger i = 0; i < samples.count; i++) input[i] = (int16_t)samples[i].shortValue;
-        NSMutableData *outputData = [NSMutableData dataWithLength:samples.count * 2 * sizeof(int16_t)];
+        NSMutableData *outputData = [NSMutableData dataWithLength:count * 2 * sizeof(int16_t)];
         int16_t previous = self.previous8kSample ? self.previous8kSample.shortValue : 0;
         bool hasPrevious = self.previous8kSample != nil;
-        size_t outputCount = ATVVUpsampleLinear8k(input, samples.count, outputData.mutableBytes, &previous, &hasPrevious);
+        size_t outputCount = ATVVUpsampleLinear8k(samples, count, (int16_t *)outputData.mutableBytes, &previous, &hasPrevious);
         self.previous8kSample = hasPrevious ? @(previous) : nil;
-        const int16_t *upsampled = outputData.bytes;
-        for (size_t i = 0; i < outputCount; i++) [output addObject:@(upsampled[i])];
-    }
-    NSMutableData *pcm = [NSMutableData dataWithLength:output.count * 2];
-    uint8_t *bytes = pcm.mutableBytes;
-    for (NSUInteger i = 0; i < output.count; i++) {
-        uint16_t bits = (uint16_t)(int16_t)output[i].shortValue;
-        bytes[i * 2] = (uint8_t)(bits & 0xFF);
-        bytes[i * 2 + 1] = (uint8_t)((bits >> 8) & 0xFF);
+        const int16_t *upsampled = (const int16_t *)outputData.bytes;
+        pcm = [NSMutableData dataWithLength:outputCount * 2];
+        uint8_t *bytes = (uint8_t *)pcm.mutableBytes;
+        for (size_t i = 0; i < outputCount; i++) {
+            uint16_t bits = (uint16_t)upsampled[i];
+            bytes[i * 2] = (uint8_t)(bits & 0xFF);
+            bytes[i * 2 + 1] = (uint8_t)((bits >> 8) & 0xFF);
+        }
     }
     Emit(@"audio_frame", @{
         @"sequence": @(sequence),
@@ -3487,14 +3780,60 @@ static CGEventRef KeyboardEventCallback(
     uint64_t token = 0;
     if (!ATVVCaptureBeginProbe(&gate, &token)) return NO;
     self.captureGate = gate;
-    Emit(@"capture_probe_started", @{@"origin": origin ?: @"unknown", @"timeoutMs": @2000});
+    NSString *boundUUID = [self.activePeripheralUUID copy];
+    KKRemotePeripheralContext *initialCtx = boundUUID.length > 0 ? self.remoteContextsByUUID[boundUUID] : nil;
+    CBPeripheral *boundPeripheral = initialCtx.peripheral;
+    self.probePeripheralUUID = boundUUID;
+    NSTimeInterval timeoutSeconds = self.captureProbeTimeoutSeconds > 0 ? self.captureProbeTimeoutSeconds : 2.0;
+    NSInteger timeoutMs = (NSInteger)llround(timeoutSeconds * 1000.0);
+    NSMutableDictionary *startPayload = [@{@"origin": origin ?: @"unknown", @"timeoutMs": @(timeoutMs)} mutableCopy];
+    if (boundUUID.length > 0) startPayload[@"peripheralUuid"] = boundUUID;
+    Emit(@"capture_probe_started", [startPayload copy]);
     __weak RemoteHelper *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         RemoteHelper *helper = weakSelf;
         if (!helper || helper.stopped) return;
         ATVVCaptureGate current = helper.captureGate;
         if (!ATVVCaptureExpireProbe(&current, token)) return;
         helper.captureGate = current;
+        if (boundUUID.length > 0 && [helper.probePeripheralUUID isEqualToString:boundUUID]) {
+            helper.probePeripheralUUID = nil;
+        }
+        if (boundUUID.length > 0) {
+            KKRemotePeripheralContext *boundCtx = helper.remoteContextsByUUID[boundUUID];
+            if (!boundCtx ||
+                (boundPeripheral && boundCtx.peripheral != boundPeripheral) ||
+                (boundCtx.peripheral && boundCtx.peripheral.state != CBPeripheralStateConnected)) {
+                return;
+            }
+            if ([helper.activePeripheralUUID isEqualToString:boundUUID]) {
+                helper.keepCaptureOpen = NO;
+                helper.pendingMicrophoneOpen = NO;
+                helper.delayedHostOpenAwaitingAudio = NO;
+                helper.delayedHostOpenPendingCheck = NO;
+                [helper cancelMicrophoneOpenTimers];
+                [helper.keepAliveTimer invalidate];
+                helper.keepAliveTimer = nil;
+                [helper closeMicrophoneForcefully];
+                helper.isStreaming = NO;
+                [helper saveLegacyATVVStateToContext:boundCtx];
+            } else {
+                boundCtx.delayedHostOpenAwaitingAudio = NO;
+                boundCtx.delayedHostOpenPendingCheck = NO;
+                [helper closeMicrophoneForcefullyOnContext:boundCtx];
+                boundCtx.isStreaming = NO;
+            }
+            Emit(@"capture_probe_timeout", @{
+                @"message": @"Remote capture stopped: the application did not authorize a voice session.",
+                @"peripheralUuid": boundUUID
+            });
+            Emit(@"mic_open_error", @{
+                @"message": @"Voice session authorization timed out.",
+                @"code": @0,
+                @"peripheralUuid": boundUUID
+            });
+            return;
+        }
         helper.keepCaptureOpen = NO;
         helper.pendingMicrophoneOpen = NO;
         helper.delayedHostOpenAwaitingAudio = NO;
@@ -3629,48 +3968,43 @@ static CGEventRef KeyboardEventCallback(
 
 - (void)retryScan {
     if (self.stopped || ![self isBluetoothPoweredOn] || [self discoveryShouldStop]) return;
-    self.scanRetryScheduled = NO;
-    self.scanRetryCount = 0;
     self.scanningEmitted = NO;
     [self startDiscoveryWindowWithDuration:6.0];
 }
 
 - (uint16_t)keyCodeForName:(NSString *)name {
-    NSString *upper = name.uppercaseString;
-    NSDictionary<NSString *, NSNumber *> *functions = @{
-        @"F1": @0x7A, @"F2": @0x78, @"F3": @0x63, @"F4": @0x76,
-        @"F5": @0x60, @"F6": @0x61, @"F7": @0x62, @"F8": @0x64,
-        @"F9": @0x65, @"F10": @0x6D, @"F11": @0x67, @"F12": @0x6F
-    };
-    if (functions[upper]) return functions[upper].unsignedShortValue;
-    NSDictionary<NSString *, NSNumber *> *letters = @{
-        @"A": @0x00, @"B": @0x0B, @"C": @0x08, @"D": @0x02, @"E": @0x0E,
-        @"F": @0x03, @"G": @0x05, @"H": @0x04, @"I": @0x22, @"J": @0x26,
-        @"K": @0x28, @"L": @0x25, @"M": @0x2E, @"N": @0x2D, @"O": @0x1F,
-        @"P": @0x23, @"Q": @0x0C, @"R": @0x0F, @"S": @0x01, @"T": @0x11,
-        @"U": @0x20, @"V": @0x09, @"W": @0x0D, @"X": @0x07, @"Y": @0x10, @"Z": @0x06
-    };
-    if (letters[upper]) return letters[upper].unsignedShortValue;
-    NSDictionary<NSString *, NSNumber *> *digits = @{
-        @"0": @0x1D, @"1": @0x12, @"2": @0x13, @"3": @0x14, @"4": @0x15,
-        @"5": @0x17, @"6": @0x16, @"7": @0x1A, @"8": @0x1C, @"9": @0x19
-    };
-    if (digits[upper]) return digits[upper].unsignedShortValue;
-    NSDictionary<NSString *, NSNumber *> *other = @{
-        @"SPACE": @0x31, @"RETURN": @0x24, @"ESCAPE": @0x35,
-        @"TAB": @0x30, @"BACKSPACE": @0x33, @"FORWARDDELETE": @0x75,
-        @"HOME": @0x73, @"END": @0x77, @"PAGEUP": @0x74, @"PAGEDOWN": @0x79,
-        @"ARROWUP": @0x7E, @"ARROWDOWN": @0x7D, @"ARROWLEFT": @0x7B, @"ARROWRIGHT": @0x7C,
-        @"LEFTCOMMAND": @0x37, @"RIGHTCOMMAND": @0x36,
-        @"LEFTOPTION": @0x3A, @"RIGHTOPTION": @0x3D,
-        @"LEFTCONTROL": @0x3B, @"RIGHTCONTROL": @0x3E,
-        @"LEFTSHIFT": @0x38, @"RIGHTSHIFT": @0x3C,
-        @"FN": @0x3F
-    };
-    return other[upper] ? other[upper].unsignedShortValue : UINT16_MAX;
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return UINT16_MAX;
+    static NSDictionary<NSString *, NSNumber *> *keyMap;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        keyMap = @{
+            @"F1": @0x7A, @"F2": @0x78, @"F3": @0x63, @"F4": @0x76,
+            @"F5": @0x60, @"F6": @0x61, @"F7": @0x62, @"F8": @0x64,
+            @"F9": @0x65, @"F10": @0x6D, @"F11": @0x67, @"F12": @0x6F,
+            @"A": @0x00, @"B": @0x0B, @"C": @0x08, @"D": @0x02, @"E": @0x0E,
+            @"F": @0x03, @"G": @0x05, @"H": @0x04, @"I": @0x22, @"J": @0x26,
+            @"K": @0x28, @"L": @0x25, @"M": @0x2E, @"N": @0x2D, @"O": @0x1F,
+            @"P": @0x23, @"Q": @0x0C, @"R": @0x0F, @"S": @0x01, @"T": @0x11,
+            @"U": @0x20, @"V": @0x09, @"W": @0x0D, @"X": @0x07, @"Y": @0x10, @"Z": @0x06,
+            @"0": @0x1D, @"1": @0x12, @"2": @0x13, @"3": @0x14, @"4": @0x15,
+            @"5": @0x17, @"6": @0x16, @"7": @0x1A, @"8": @0x1C, @"9": @0x19,
+            @"SPACE": @0x31, @"RETURN": @0x24, @"ESCAPE": @(kEscapeKeyCode),
+            @"TAB": @0x30, @"BACKSPACE": @0x33, @"FORWARDDELETE": @0x75,
+            @"HOME": @0x73, @"END": @0x77, @"PAGEUP": @0x74, @"PAGEDOWN": @0x79,
+            @"ARROWUP": @0x7E, @"ARROWDOWN": @0x7D, @"ARROWLEFT": @0x7B, @"ARROWRIGHT": @0x7C,
+            @"LEFTCOMMAND": @0x37, @"RIGHTCOMMAND": @0x36,
+            @"LEFTOPTION": @0x3A, @"RIGHTOPTION": @0x3D,
+            @"LEFTCONTROL": @0x3B, @"RIGHTCONTROL": @0x3E,
+            @"LEFTSHIFT": @0x38, @"RIGHTSHIFT": @0x3C,
+            @"FN": @0x3F
+        };
+    });
+    NSNumber *code = keyMap[name.uppercaseString];
+    return code ? code.unsignedShortValue : UINT16_MAX;
 }
 
 - (BOOL)isModifierTriggerKey:(NSString *)key {
+    if (![key isKindOfClass:[NSString class]]) return NO;
     static NSSet<NSString *> *modifierKeys;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -3683,9 +4017,11 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (CGEventFlags)flagsForModifiers:(NSArray<NSString *> *)modifiers {
+    if (![modifiers isKindOfClass:[NSArray class]]) return 0;
     CGEventFlags flags = 0;
-    for (NSString *name in modifiers) {
-        NSString *modifier = name.lowercaseString;
+    for (id rawName in modifiers) {
+        if (![rawName isKindOfClass:[NSString class]]) continue;
+        NSString *modifier = ((NSString *)rawName).lowercaseString;
         if ([modifier isEqualToString:@"command"] || [modifier isEqualToString:@"cmd"]) flags |= kCGEventFlagMaskCommand;
         else if ([modifier isEqualToString:@"option"] || [modifier isEqualToString:@"alt"]) flags |= kCGEventFlagMaskAlternate;
         else if ([modifier isEqualToString:@"control"] || [modifier isEqualToString:@"ctrl"]) flags |= kCGEventFlagMaskControl;
@@ -3715,7 +4051,7 @@ static CGEventRef KeyboardEventCallback(
 }
 
 - (void)restartKeyboardTap {
-    if (self.keyboardTriggerDown) Emit(@"keyboard_trigger_up", @{@"interrupted": @YES, @"passThrough": @([self.keyboardConfig[@"passThrough"] boolValue])});
+    if (self.keyboardTriggerDown) Emit(@"keyboard_trigger_up", @{@"interrupted": @YES, @"passThrough": @(JSONBool(self.keyboardConfig, @"passThrough", NO))});
     BOOL preservePhysicalEscape = self.physicalEscapeDown;
     BOOL preserveAppSwitcherEscape = self.appSwitcherEscapeDown;
     [self teardownKeyboardTap];
@@ -3725,10 +4061,10 @@ static CGEventRef KeyboardEventCallback(
     self.modifierTriggerGeneration++;
     self.keyboardModifierState = (KKModifierState){0};
     self.escapeCancelDown = NO;
-    BOOL captureCancelOnly = [self.keyboardConfig[@"captureCancelOnly"] boolValue];
-    BOOL keyboardTriggerEnabled = [self.keyboardConfig[@"enabled"] boolValue];
+    BOOL captureCancelOnly = JSONBool(self.keyboardConfig, @"captureCancelOnly", NO);
+    BOOL keyboardTriggerEnabled = JSONBool(self.keyboardConfig, @"enabled", NO);
     BOOL listenConfiguredTrigger = keyboardTriggerEnabled || captureCancelOnly;
-    if (!listenConfiguredTrigger && !self.escapeCancelActive && !self.appSwitcherActive) return;
+    if (!listenConfiguredTrigger && !self.escapeCancelActive && !self.appSwitcherActive && !preserveAppSwitcherEscape) return;
 #ifdef KKMIC_HELPER_TESTING
     if (gTestingHelper == self) {
         self.physicalEscapeDown = preservePhysicalEscape;
@@ -3736,7 +4072,7 @@ static CGEventRef KeyboardEventCallback(
         return;
     }
 #endif
-    NSString *key = captureCancelOnly ? @"Escape" : (self.keyboardConfig[@"key"] ?: @"Fn");
+    NSString *key = captureCancelOnly ? @"Escape" : (JSONString(self.keyboardConfig, @"key") ?: @"Fn");
     if (listenConfiguredTrigger && [self keyCodeForName:key] == UINT16_MAX) {
         Emit(@"keyboard_trigger_error", @{@"message": @"Unsupported keyboard shortcut key"});
         return;
@@ -3772,7 +4108,7 @@ static CGEventRef KeyboardEventCallback(
         (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
             (__bridge NSString *)kAXTrustedCheckOptionPrompt: @NO
         });
-        NSString *source = self.appSwitcherActive ? @"app-switcher" :
+        NSString *source = (self.appSwitcherActive || preserveAppSwitcherEscape) ? @"app-switcher" :
             self.escapeCancelActive ? @"escape-cancel" : @"keyboard-trigger";
         NSString *permName = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
             ? @"设备控制和数据访问"
@@ -3793,7 +4129,7 @@ static CGEventRef KeyboardEventCallback(
         CGEventTapEnable(self.eventTap, true);
         [self startTapOrderGuard];
         if (listenConfiguredTrigger) {
-            Emit(@"keyboard_trigger_ready", @{@"key": key, @"captureCancelOnly": @(captureCancelOnly), @"passThrough": @([self.keyboardConfig[@"passThrough"] boolValue])});
+            Emit(@"keyboard_trigger_ready", @{@"key": key, @"captureCancelOnly": @(captureCancelOnly), @"passThrough": @(JSONBool(self.keyboardConfig, @"passThrough", NO))});
         }
         if (self.escapeCancelActive) Emit(@"keyboard_escape_cancel_ready", @{@"enabled": @YES});
     } else {
@@ -3843,7 +4179,7 @@ static CGEventRef KeyboardEventCallback(
     int64_t syntheticMarker = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
     if (syntheticMarker == kSyntheticKeyMarker) return NO;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        if (self.keyboardTriggerDown) Emit(@"keyboard_trigger_up", @{@"interrupted": @YES, @"passThrough": @([self.keyboardConfig[@"passThrough"] boolValue])});
+        if (self.keyboardTriggerDown) Emit(@"keyboard_trigger_up", @{@"interrupted": @YES, @"passThrough": @(JSONBool(self.keyboardConfig, @"passThrough", NO))});
         self.keyboardTriggerDown = NO;
         self.modifierTriggerPending = NO;
         self.modifierChording = NO;
@@ -3859,19 +4195,26 @@ static CGEventRef KeyboardEventCallback(
         return NO;
     }
     uint16_t eventKeyCode = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    uint16_t escapeKeyCode = [self keyCodeForName:@"Escape"];
-    if (eventKeyCode == escapeKeyCode) {
+    if (eventKeyCode == kEscapeKeyCode) {
         if (type == kCGEventKeyDown) {
             self.physicalEscapeDown = YES;
         } else if (type == kCGEventKeyUp) {
             self.physicalEscapeDown = NO;
         }
     }
-    if (self.appSwitcherEscapeDown && type == kCGEventKeyUp && eventKeyCode == escapeKeyCode) {
+    if (self.appSwitcherEscapeDown && type == kCGEventKeyUp && eventKeyCode == kEscapeKeyCode) {
         self.appSwitcherEscapeDown = NO;
+        BOOL listenConfiguredTrigger = JSONBool(self.keyboardConfig, @"enabled", NO) || JSONBool(self.keyboardConfig, @"captureCancelOnly", NO);
+        if (!listenConfiguredTrigger && !self.escapeCancelActive && !self.appSwitcherActive && !self.stopped) {
+            __weak RemoteHelper *weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                RemoteHelper *helper = weakSelf;
+                if (helper && !helper.stopped) [helper restartKeyboardTap];
+            });
+        }
         return YES;
     }
-    if (self.appSwitcherActive && eventKeyCode == escapeKeyCode) {
+    if (self.appSwitcherActive && eventKeyCode == kEscapeKeyCode) {
         if (type == kCGEventKeyDown) {
             if (!self.appSwitcherEscapeDown) {
                 self.appSwitcherEscapeDown = YES;
@@ -3886,7 +4229,7 @@ static CGEventRef KeyboardEventCallback(
         }
     }
     if (self.escapeCancelActive &&
-        eventKeyCode == escapeKeyCode) {
+        eventKeyCode == kEscapeKeyCode) {
         if (type == kCGEventKeyDown) {
             [self stripActiveHeldModifierFlagsFromEvent:event];
             if (!self.escapeCancelDown) {
@@ -3903,13 +4246,13 @@ static CGEventRef KeyboardEventCallback(
     if (self.escapeCancelActive && self.activeHeldModifierKeyCode != UINT16_MAX) {
         BOOL isConfiguredNonModifierTrigger = NO;
         if (type == kCGEventKeyDown &&
-            [self.keyboardConfig[@"enabled"] boolValue] &&
-            ![self.keyboardConfig[@"captureCancelOnly"] boolValue]) {
-            NSString *triggerKey = self.keyboardConfig[@"key"] ?: @"Fn";
+            JSONBool(self.keyboardConfig, @"enabled", NO) &&
+            !JSONBool(self.keyboardConfig, @"captureCancelOnly", NO)) {
+            NSString *triggerKey = JSONString(self.keyboardConfig, @"key") ?: @"Fn";
             if (![self isModifierTriggerKey:triggerKey]) {
                 uint16_t triggerCode = [self keyCodeForName:triggerKey];
                 if (triggerCode != UINT16_MAX && eventKeyCode == triggerCode) {
-                    NSArray<NSString *> *triggerModifiers = self.keyboardConfig[@"modifiers"] ?: @[];
+                    NSArray<NSString *> *triggerModifiers = JSONStringArray(self.keyboardConfig, @"modifiers");
                     CGEventFlags expectedFlags = [self flagsForModifiers:triggerModifiers];
                     if (expectedFlags == 0 || (CGEventGetFlags(event) & expectedFlags) == expectedFlags) {
                         isConfiguredNonModifierTrigger = YES;
@@ -3922,7 +4265,7 @@ static CGEventRef KeyboardEventCallback(
             || (type == kCGEventOtherMouseDown)
             || (type == kCGEventKeyDown &&
                 eventKeyCode != self.activeHeldModifierKeyCode &&
-                eventKeyCode != escapeKeyCode &&
+                eventKeyCode != kEscapeKeyCode &&
                 !isConfiguredNonModifierTrigger);
         if (isHeldModifierInterrupter) {
             [self stripActiveHeldModifierFlagsFromEvent:event];
@@ -3930,8 +4273,8 @@ static CGEventRef KeyboardEventCallback(
             return NO;
         }
     }
-    if ([self.keyboardConfig[@"captureCancelOnly"] boolValue]) {
-        if (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) != [self keyCodeForName:@"Escape"]) return NO;
+    if (JSONBool(self.keyboardConfig, @"captureCancelOnly", NO)) {
+        if (eventKeyCode != kEscapeKeyCode) return NO;
         if (type == kCGEventKeyDown) {
             if (!self.keyboardTriggerDown) {
                 self.keyboardTriggerDown = YES;
@@ -3946,9 +4289,9 @@ static CGEventRef KeyboardEventCallback(
         }
         return NO;
     }
-    if (![self.keyboardConfig[@"enabled"] boolValue]) return NO;
-    BOOL passThrough = [self.keyboardConfig[@"passThrough"] boolValue];
-    NSString *key = self.keyboardConfig[@"key"] ?: @"Fn";
+    if (!JSONBool(self.keyboardConfig, @"enabled", NO)) return NO;
+    BOOL passThrough = JSONBool(self.keyboardConfig, @"passThrough", NO);
+    NSString *key = JSONString(self.keyboardConfig, @"key") ?: @"Fn";
     uint16_t code = [self keyCodeForName:key];
     if (code == UINT16_MAX) return NO;
     if ([self isModifierTriggerKey:key]) {
@@ -4052,7 +4395,7 @@ static CGEventRef KeyboardEventCallback(
         return wasDown && !passThrough;
     }
     if (type != kCGEventKeyDown) return NO;
-    NSArray<NSString *> *modifiers = self.keyboardConfig[@"modifiers"] ?: @[];
+    NSArray<NSString *> *modifiers = JSONStringArray(self.keyboardConfig, @"modifiers");
     CGEventFlags expected = [self flagsForModifiers:modifiers];
     CGEventFlags actual = CGEventGetFlags(event);
     if (expected != 0 && (actual & expected) != expected) return NO;
@@ -4111,6 +4454,7 @@ static CGEventRef KeyboardEventCallback(
 
 - (BOOL)postUnicodeChunk:(NSString *)chunk {
     if (chunk.length == 0) return YES;
+    if (chunk.length > 16) return NO;
     CGEventRef keyDown = CGEventCreateKeyboardEvent(NULL, 0, true);
     CGEventRef keyUp = CGEventCreateKeyboardEvent(NULL, 0, false);
     if (!keyDown || !keyUp) {
@@ -4215,7 +4559,33 @@ static CGEventRef KeyboardEventCallback(
     [self postKeyCode:keyCode keyDown:NO flags:flags];
     if (option) [self postKeyCode:0x3A keyDown:NO flags:shift ? kCGEventFlagMaskShift : 0];
     if (shift) [self postKeyCode:0x38 keyDown:NO flags:0];
-    usleep(5000);
+}
+
+- (void)postPhysicalKeyStrokes:(NSArray<NSDictionary *> *)strokes
+                         index:(NSUInteger)index
+                    completion:(void (^)(BOOL ok))completion {
+    if (self.stopped) {
+        if (completion) completion(NO);
+        return;
+    }
+    if (index >= strokes.count) {
+        if (completion) completion(YES);
+        return;
+    }
+    [self postPhysicalKeyStroke:strokes[index]];
+    if (index + 1 >= strokes.count) {
+        if (completion) completion(YES);
+        return;
+    }
+    __weak RemoteHelper *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        RemoteHelper *helper = weakSelf;
+        if (!helper || helper.stopped) {
+            if (completion) completion(NO);
+            return;
+        }
+        [helper postPhysicalKeyStrokes:strokes index:index + 1 completion:completion];
+    });
 }
 
 - (BOOL)validateSingleLineText:(NSString *)text {
@@ -4232,12 +4602,7 @@ static CGEventRef KeyboardEventCallback(
     return YES;
 }
 
-- (BOOL)postUnicodeText:(NSString *)text {
-    NSArray<NSDictionary *> *physicalStrokes = [self physicalKeyStrokesForASCIIText:text];
-    if (physicalStrokes) {
-        for (NSDictionary *stroke in physicalStrokes) [self postPhysicalKeyStroke:stroke];
-        return YES;
-    }
+- (BOOL)postUnicodeChunks:(NSString *)text {
     NSUInteger offset = 0;
     while (offset < text.length) {
         NSUInteger chunkLength = MIN((NSUInteger)16, text.length - offset);
@@ -4247,6 +4612,7 @@ static CGEventRef KeyboardEventCallback(
             BOOL splitsSurrogatePair = last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF;
             if (splitsSurrogatePair) chunkLength--;
         }
+        if (chunkLength == 0) return NO;
         NSString *chunk = [text substringWithRange:NSMakeRange(offset, chunkLength)];
         if (![self postUnicodeChunk:chunk]) {
             return NO;
@@ -4256,24 +4622,47 @@ static CGEventRef KeyboardEventCallback(
     return YES;
 }
 
-- (void)postStringOnly:(NSString *)text {
-    if (![self validateSingleLineText:text]) return;
-    if (![self postUnicodeText:text]) {
-        Emit(@"action_error", @{@"message": @"无法发送输入字符串。"});
+- (void)postUnicodeText:(NSString *)text completion:(void (^)(BOOL ok))completion {
+    NSArray<NSDictionary *> *physicalStrokes = [self physicalKeyStrokesForASCIIText:text];
+    if (physicalStrokes) {
+        [self postPhysicalKeyStrokes:physicalStrokes index:0 completion:completion];
         return;
     }
-    Emit(@"action_done", @{});
+    BOOL ok = [self postUnicodeChunks:text];
+    if (completion) completion(ok);
+}
+
+- (void)postStringOnly:(NSString *)text {
+    if (![self validateSingleLineText:text]) return;
+    __weak RemoteHelper *weakSelf = self;
+    [self postUnicodeText:text completion:^(BOOL ok) {
+        RemoteHelper *helper = weakSelf;
+        if (!helper || helper.stopped) return;
+        if (!ok) {
+            Emit(@"action_error", @{@"message": @"无法发送输入字符串。"});
+            return;
+        }
+        Emit(@"action_done", @{});
+    }];
 }
 
 - (void)postStringAndEnter:(NSString *)text {
     if (![self validateSingleLineText:text]) return;
-    if (![self postUnicodeText:text]) {
-        Emit(@"action_error", @{@"message": @"无法发送输入字符串。"});
-        return;
-    }
-    usleep(50000);
-    [self postKeyCode:0x24 modifiers:@[]];
-    Emit(@"action_done", @{});
+    __weak RemoteHelper *weakSelf = self;
+    [self postUnicodeText:text completion:^(BOOL ok) {
+        RemoteHelper *helper = weakSelf;
+        if (!helper || helper.stopped) return;
+        if (!ok) {
+            Emit(@"action_error", @{@"message": @"无法发送输入字符串。"});
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(50 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            RemoteHelper *inner = weakSelf;
+            if (!inner || inner.stopped) return;
+            [inner postKeyCode:0x24 modifiers:@[]];
+            Emit(@"action_done", @{});
+        });
+    }];
 }
 
 - (void)releaseAllHeldPassthroughKeys {
@@ -4331,14 +4720,14 @@ static CGEventRef KeyboardEventCallback(
         return self.testEscapeStuckInSystem;
     }
 #endif
-    return CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, 0x35)
-        || CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, 0x35);
+    return CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, kEscapeKeyCode)
+        || CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kEscapeKeyCode);
 }
 
 - (void)clearStuckSyntheticEscapeIfNeeded {
     if (self.stopped || self.appSwitcherActive || [self isEscapeKeyPhysicallyHeld]) return;
     if (![self isEscapeKeyStuckInSystem]) return;
-    [self postKeyCode:0x35 keyDown:NO flags:0];
+    [self postKeyCode:kEscapeKeyCode keyDown:NO flags:0];
 }
 
 - (void)scheduleAppSwitcherEscapeReleaseForGeneration:(NSUInteger)generation attempt:(NSUInteger)attempt {
@@ -4351,7 +4740,7 @@ static CGEventRef KeyboardEventCallback(
         if (!helper || helper.stopped || helper.appSwitcherActive || helper.appSwitcherGeneration != generation) return;
         if ([helper isEscapeKeyPhysicallyHeld]) return;
         if (attempt > 0 && ![helper isEscapeKeyStuckInSystem]) return;
-        [helper postKeyCode:0x35 keyDown:NO flags:0];
+        [helper postKeyCode:kEscapeKeyCode keyDown:NO flags:0];
         if (attempt < 2) {
             [helper scheduleAppSwitcherEscapeReleaseForGeneration:generation attempt:attempt + 1];
         }
@@ -4360,7 +4749,7 @@ static CGEventRef KeyboardEventCallback(
 
 - (void)finishAppSwitcher:(BOOL)commit {
     if (!self.appSwitcherActive) return;
-    if (!commit) [self postKeyCode:0x35 modifiers:@[@"command"]];
+    if (!commit) [self postKeyCode:kEscapeKeyCode modifiers:@[@"command"]];
     if (self.appSwitcherCommandDown) {
         [self postKeyCode:0x37 keyDown:NO flags:0];
         self.appSwitcherCommandDown = NO;
@@ -4468,30 +4857,46 @@ static CGEventRef KeyboardEventCallback(
             Emit(@"action_error", @{@"message": @"未找到前台应用。"});
             return;
         }
-        if ([self focusInputElementInApplication:pid]) {
-            Emit(@"action_done", @{@"message": @"已定位到输入框。"});
-            return;
-        }
         __weak RemoteHelper *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [self focusInputElementInApplication:pid completion:^(BOOL focused) {
             RemoteHelper *helper = weakSelf;
             if (!helper || helper.stopped) return;
-            NSRunningApplication *currentFrontmost = [NSWorkspace sharedWorkspace].frontmostApplication;
-            pid_t retryPid = currentFrontmost.processIdentifier > 0 ? currentFrontmost.processIdentifier : pid;
-            if ([helper focusInputElementInApplication:retryPid]) {
+            if (focused) {
                 Emit(@"action_done", @{@"message": @"已定位到输入框。"});
-            } else {
-                Emit(@"action_error", @{@"message": @"未在当前应用找到可聚焦的输入框。"});
+                return;
             }
-        });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                RemoteHelper *inner = weakSelf;
+                if (!inner || inner.stopped) return;
+                NSRunningApplication *currentFrontmost = [NSWorkspace sharedWorkspace].frontmostApplication;
+                pid_t retryPid = currentFrontmost.processIdentifier > 0 ? currentFrontmost.processIdentifier : pid;
+                [inner focusInputElementInApplication:retryPid completion:^(BOOL retryFocused) {
+                    RemoteHelper *finalHelper = weakSelf;
+                    if (!finalHelper || finalHelper.stopped) return;
+                    if (retryFocused) {
+                        Emit(@"action_done", @{@"message": @"已定位到输入框。"});
+                    } else {
+                        Emit(@"action_error", @{@"message": @"未在当前应用找到可聚焦的输入框。"});
+                    }
+                }];
+            });
+        }];
         return;
     }
     if ([target hasPrefix:@"openURL:"]) {
         NSString *rawURL = [[target substringFromIndex:@"openURL:".length]
             stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSURL *url = rawURL.length > 0 ? [NSURL URLWithString:rawURL] : nil;
-        if (!url || url.scheme.length == 0) {
-            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"网址格式无效：%@", rawURL.length > 0 ? rawURL : @"(空)"]});
+        NSString *scheme = url.scheme.lowercaseString;
+        static NSSet<NSString *> *blockedSchemes;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            blockedSchemes = [NSSet setWithArray:@[
+                @"file", @"javascript", @"data", @"smb", @"afp", @"nfs", @"vnc", @"ssh"
+            ]];
+        });
+        if (!url || scheme.length == 0 || url.isFileURL || [blockedSchemes containsObject:scheme]) {
+            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"网址格式无效或不被允许：%@", rawURL.length > 0 ? rawURL : @"(空)"]});
             return;
         }
         if (![[NSWorkspace sharedWorkspace] openURL:url]) {
@@ -4545,15 +4950,38 @@ static CGEventRef KeyboardEventCallback(
         return;
     }
     if ([target hasPrefix:@"openFile:"]) {
-        NSString *path = [target substringFromIndex:@"openFile:".length];
-        BOOL isDirectory = NO;
-        if (![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory] || isDirectory) {
-            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"文件不存在或不是文件：%@", path.lastPathComponent ?: path]});
+        NSString *rawPath = [target substringFromIndex:@"openFile:".length];
+        if (rawPath.length == 0 ||
+            ![rawPath hasPrefix:@"/"] ||
+            [rawPath rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound ||
+            [rawPath rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location != NSNotFound) {
+            Emit(@"action_error", @{@"message": @"文件路径无效。"});
             return;
         }
-        NSURL *url = [NSURL fileURLWithPath:path];
+        NSString *standardizedPath = [rawPath stringByStandardizingPath];
+        NSString *resolvedPath = [standardizedPath stringByResolvingSymlinksInPath];
+        if (resolvedPath.length == 0 || ![resolvedPath hasPrefix:@"/"]) {
+            Emit(@"action_error", @{@"message": @"文件路径无效。"});
+            return;
+        }
+        static NSSet<NSString *> *blockedExtensions;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            blockedExtensions = [NSSet setWithArray:@[@"command", @"tool", @"terminal", @"workflow"]];
+        });
+        if ([blockedExtensions containsObject:rawPath.pathExtension.lowercaseString] ||
+            [blockedExtensions containsObject:resolvedPath.pathExtension.lowercaseString]) {
+            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"不允许打开可执行脚本文件：%@", resolvedPath.lastPathComponent ?: resolvedPath]});
+            return;
+        }
+        BOOL isDirectory = NO;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:resolvedPath isDirectory:&isDirectory] || isDirectory) {
+            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"文件不存在或不是文件：%@", resolvedPath.lastPathComponent ?: resolvedPath]});
+            return;
+        }
+        NSURL *url = [NSURL fileURLWithPath:resolvedPath];
         if (![[NSWorkspace sharedWorkspace] openURL:url]) {
-            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"无法打开文件：%@", path.lastPathComponent ?: path]});
+            Emit(@"action_error", @{@"message": [NSString stringWithFormat:@"无法打开文件：%@", resolvedPath.lastPathComponent ?: resolvedPath]});
         } else Emit(@"action_done", @{});
         return;
     }
@@ -4572,52 +5000,57 @@ static CGEventRef KeyboardEventCallback(
         }
         return;
     }
-    NSDictionary<NSString *, NSArray *> *targets = @{
-        @"arrowUp": @[@0x7E, @[]], @"arrowDown": @[@0x7D, @[]],
-        @"arrowLeft": @[@0x7B, @[]], @"arrowRight": @[@0x7C, @[]],
-        @"return": @[@0x24, @[]], @"escape": @[@0x35, @[]],
-        @"delete": @[@0x33, @[]], @"tab": @[@0x30, @[]], @"space": @[@0x31, @[]],
-        @"home": @[@0x73, @[]], @"end": @[@0x77, @[]], @"pageUp": @[@0x74, @[]],
-        @"pageDown": @[@0x79, @[]], @"showDesktop": @[@0x67, @[@"fn"]],
-        @"lockScreen": @[@0x0C, @[@"control", @"command"]],
-        @"commandSpace": @[@0x31, @[@"command"]], @"commandA": @[@0x00, @[@"command"]],
-        @"commandC": @[@0x08, @[@"command"]], @"commandV": @[@0x09, @[@"command"]],
-        @"commandZ": @[@0x06, @[@"command"]], @"commandS": @[@0x01, @[@"command"]],
-        @"commandW": @[@0x0D, @[@"command"]], @"commandQ": @[@0x0C, @[@"command"]],
-        @"commandReturn": @[@0x24, @[@"command"]],
-        @"shiftReturn": @[@0x24, @[@"shift"]],
-        @"commandX": @[@0x07, @[@"command"]],
-        @"commandShiftZ": @[@0x06, @[@"command", @"shift"]],
-        @"commandBackspace": @[@0x33, @[@"command"]],
-        @"commandF": @[@0x03, @[@"command"]],
-        @"commandR": @[@0x0F, @[@"command"]],
-        @"commandM": @[@0x2E, @[@"command"]],
-        @"forwardDelete": @[@0x75, @[]],
-        @"nextTab": @[@0x30, @[@"control"]],
-        @"previousTab": @[@0x30, @[@"control", @"shift"]],
-        @"spaceLeft": @[@0x7B, @[@"control"]],
-        @"spaceRight": @[@0x7C, @[@"control"]],
-        @"screenshot": @[@0x15, @[@"command", @"shift"]],
-        @"F1": @[@0x7A, @[]], @"F2": @[@0x78, @[]], @"F3": @[@0x63, @[]],
-        @"F4": @[@0x76, @[]], @"F5": @[@0x60, @[]], @"F6": @[@0x61, @[]],
-        @"F7": @[@0x62, @[]], @"F8": @[@0x64, @[]], @"F9": @[@0x65, @[]],
-        @"F10": @[@0x6D, @[]], @"F11": @[@0x67, @[]], @"F12": @[@0x6F, @[]]
-    };
+    static NSDictionary<NSString *, NSArray *> *targets;
+    static NSDictionary<NSString *, NSNumber *> *systemKeys;
+    static dispatch_once_t targetTablesOnce;
+    dispatch_once(&targetTablesOnce, ^{
+        targets = @{
+            @"arrowUp": @[@0x7E, @[]], @"arrowDown": @[@0x7D, @[]],
+            @"arrowLeft": @[@0x7B, @[]], @"arrowRight": @[@0x7C, @[]],
+            @"return": @[@0x24, @[]], @"escape": @[@(kEscapeKeyCode), @[]],
+            @"delete": @[@0x33, @[]], @"tab": @[@0x30, @[]], @"space": @[@0x31, @[]],
+            @"home": @[@0x73, @[]], @"end": @[@0x77, @[]], @"pageUp": @[@0x74, @[]],
+            @"pageDown": @[@0x79, @[]], @"showDesktop": @[@0x67, @[@"fn"]],
+            @"lockScreen": @[@0x0C, @[@"control", @"command"]],
+            @"commandSpace": @[@0x31, @[@"command"]], @"commandA": @[@0x00, @[@"command"]],
+            @"commandC": @[@0x08, @[@"command"]], @"commandV": @[@0x09, @[@"command"]],
+            @"commandZ": @[@0x06, @[@"command"]], @"commandS": @[@0x01, @[@"command"]],
+            @"commandW": @[@0x0D, @[@"command"]], @"commandQ": @[@0x0C, @[@"command"]],
+            @"commandReturn": @[@0x24, @[@"command"]],
+            @"shiftReturn": @[@0x24, @[@"shift"]],
+            @"commandX": @[@0x07, @[@"command"]],
+            @"commandShiftZ": @[@0x06, @[@"command", @"shift"]],
+            @"commandBackspace": @[@0x33, @[@"command"]],
+            @"commandF": @[@0x03, @[@"command"]],
+            @"commandR": @[@0x0F, @[@"command"]],
+            @"commandM": @[@0x2E, @[@"command"]],
+            @"forwardDelete": @[@0x75, @[]],
+            @"nextTab": @[@0x30, @[@"control"]],
+            @"previousTab": @[@0x30, @[@"control", @"shift"]],
+            @"spaceLeft": @[@0x7B, @[@"control"]],
+            @"spaceRight": @[@0x7C, @[@"control"]],
+            @"screenshot": @[@0x15, @[@"command", @"shift"]],
+            @"F1": @[@0x7A, @[]], @"F2": @[@0x78, @[]], @"F3": @[@0x63, @[]],
+            @"F4": @[@0x76, @[]], @"F5": @[@0x60, @[]], @"F6": @[@0x61, @[]],
+            @"F7": @[@0x62, @[]], @"F8": @[@0x64, @[]], @"F9": @[@0x65, @[]],
+            @"F10": @[@0x6D, @[]], @"F11": @[@0x67, @[]], @"F12": @[@0x6F, @[]]
+        };
+        systemKeys = @{
+            @"volumeUp": @0,
+            @"volumeDown": @1,
+            @"brightnessUp": @2,
+            @"brightnessDown": @3,
+            @"mute": @7,
+            @"playPause": @16,
+            @"nextTrack": @19,
+            @"previousTrack": @20
+        };
+    });
     NSArray *item = targets[target];
     if (item.count == 2) {
         [self postKeyCode:[item[0] unsignedShortValue] modifiers:item[1]];
         return;
     }
-    NSDictionary<NSString *, NSNumber *> *systemKeys = @{
-        @"volumeUp": @0,
-        @"volumeDown": @1,
-        @"brightnessUp": @2,
-        @"brightnessDown": @3,
-        @"mute": @7,
-        @"playPause": @16,
-        @"nextTrack": @19,
-        @"previousTrack": @20
-    };
     NSNumber *systemKey = systemKeys[target];
     if (systemKey) {
         int32_t key = systemKey.intValue;
@@ -4735,6 +5168,9 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
     AXUIElementRef appRef = AXUIElementCreateApplication(pid);
     if (!appRef) return NO;
 
+    static const NSTimeInterval kAXFocusBudgetSeconds = 0.250;
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + kAXFocusBudgetSeconds;
+    (void)AXUIElementSetMessagingTimeout(appRef, 0.15f);
     (void)AXUIElementSetAttributeValue(appRef, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
     (void)AXUIElementSetAttributeValue(appRef, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
 
@@ -4792,6 +5228,7 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
 
     NSUInteger head = 0;
     while (head < queue.count) {
+        if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
         AXUIElementRef current = (__bridge AXUIElementRef)queue[head];
         NSUInteger depth = depths[head].unsignedIntegerValue;
         head++;
@@ -4836,7 +5273,9 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
             }
         }
 
-        if (depth < kMaxDepth && visited && (NSUInteger)CFSetGetCount(visited) < kMaxVisited) {
+        if (depth < kMaxDepth && visited &&
+            (NSUInteger)CFSetGetCount(visited) < kMaxVisited &&
+            NSProcessInfo.processInfo.systemUptime < deadline) {
             CFTypeRef childrenRef = NULL;
             AXError childErr = AXUIElementCopyAttributeValue(current, kAXChildrenAttribute, &childrenRef);
             if (childErr != kAXErrorSuccess || !childrenRef) {
@@ -4876,6 +5315,25 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
     return succeeded;
 }
 
+- (void)focusInputElementInApplication:(pid_t)pid completion:(void (^)(BOOL focused))completion {
+    if (pid <= 0 || !AXIsProcessTrusted()) {
+        if (completion) completion(NO);
+        return;
+    }
+    dispatch_queue_t queue = self.axFocusQueue ?: dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    __weak RemoteHelper *weakSelf = self;
+    dispatch_async(queue, ^{
+        RemoteHelper *helper = weakSelf;
+        if (!helper || helper.stopped) return;
+        BOOL focused = [helper focusInputElementInApplication:pid];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RemoteHelper *inner = weakSelf;
+            if (!inner || inner.stopped) return;
+            if (completion) completion(focused);
+        });
+    });
+}
+
 - (void)finishOpenAppFocusFallbackForBundleId:(NSString *)bundleId {
     if (self.stopped) return;
     if ([bundleId isEqualToString:@"com.openai.chatgpt"]) {
@@ -4895,26 +5353,30 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
         [self finishOpenAppFocusFallbackForBundleId:bundleId];
         return;
     }
-    if ([self focusInputElementInApplication:pid]) {
-        Emit(@"action_done", @{@"message": @"已打开应用并定位输入框。"});
-        return;
-    }
-    if (axAttempt + 1 < 6) {
-        __weak RemoteHelper *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            RemoteHelper *helper = weakSelf;
-            if (!helper || helper.stopped) return;
-            NSRunningApplication *frontmost = [NSWorkspace sharedWorkspace].frontmostApplication;
-            if (frontmost && ![frontmost.bundleIdentifier isEqualToString:bundleId]) {
-                Emit(@"action_done", @{@"message": @"已打开应用。"});
-                return;
-            }
-            pid_t targetPid = (frontmost && frontmost.processIdentifier > 0) ? frontmost.processIdentifier : pid;
-            [helper attemptAXFocusForApplicationWithBundleId:bundleId pid:targetPid axAttempt:axAttempt + 1];
-        });
-        return;
-    }
-    [self finishOpenAppFocusFallbackForBundleId:bundleId];
+    __weak RemoteHelper *weakSelf = self;
+    [self focusInputElementInApplication:pid completion:^(BOOL focused) {
+        RemoteHelper *helper = weakSelf;
+        if (!helper || helper.stopped) return;
+        if (focused) {
+            Emit(@"action_done", @{@"message": @"已打开应用并定位输入框。"});
+            return;
+        }
+        if (axAttempt + 1 < 6) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                RemoteHelper *inner = weakSelf;
+                if (!inner || inner.stopped) return;
+                NSRunningApplication *frontmost = [NSWorkspace sharedWorkspace].frontmostApplication;
+                if (frontmost && ![frontmost.bundleIdentifier isEqualToString:bundleId]) {
+                    Emit(@"action_done", @{@"message": @"已打开应用。"});
+                    return;
+                }
+                pid_t targetPid = (frontmost && frontmost.processIdentifier > 0) ? frontmost.processIdentifier : pid;
+                [inner attemptAXFocusForApplicationWithBundleId:bundleId pid:targetPid axAttempt:axAttempt + 1];
+            });
+            return;
+        }
+        [helper finishOpenAppFocusFallbackForBundleId:bundleId];
+    }];
 }
 
 - (void)focusApplicationInputWhenFrontmost:(NSString *)bundleId attempt:(NSUInteger)attempt {
@@ -5115,20 +5577,35 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
 }
 
 - (void)postSnapNoteGlobalNewNoteShortcut:(NSString *)shortcut {
-    NSArray *parts = [shortcut componentsSeparatedByString:@":"];
+    if (![shortcut isKindOfClass:[NSString class]]) return;
+    NSArray<NSString *> *parts = [shortcut componentsSeparatedByString:@":"];
     if (parts.count != 3) return;
-    NSArray *modifiers = [parts[1] componentsSeparatedByString:@"+"];
-    NSDictionary *codes = @{@"command": @0x37, @"option": @0x3A, @"control": @0x3B, @"shift": @0x38, @"fn": @0x3F};
+    uint16_t keyCode = [self keyCodeForName:parts[2]];
+    if (keyCode == UINT16_MAX) return;
+    NSArray<NSString *> *modifiers = [parts[1].lowercaseString isEqualToString:@"none"]
+        ? @[]
+        : [parts[1] componentsSeparatedByString:@"+"];
+    static NSDictionary<NSString *, NSNumber *> *codes;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        codes = @{
+            @"command": @0x37, @"cmd": @0x37,
+            @"option": @0x3A, @"alt": @0x3A,
+            @"control": @0x3B, @"ctrl": @0x3B,
+            @"shift": @0x38,
+            @"fn": @0x3F
+        };
+    });
     CGEventFlags flags = 0;
-    NSMutableArray *pressed = [NSMutableArray new];
-    for (NSString *modifier in modifiers) {
+    NSMutableArray<NSString *> *pressed = [NSMutableArray new];
+    for (NSString *rawModifier in modifiers) {
+        NSString *modifier = rawModifier.lowercaseString;
         NSNumber *code = codes[modifier];
         if (!code) continue;
         flags |= [self flagsForModifiers:@[modifier]];
         [self postKeyCode:code.unsignedShortValue keyDown:YES flags:flags];
         [pressed addObject:modifier];
     }
-    uint16_t keyCode = [self keyCodeForName:parts[2]];
     [self postKeyCodeWithoutText:keyCode keyDown:YES flags:flags];
     [self postKeyCodeWithoutText:keyCode keyDown:NO flags:flags];
     for (NSString *modifier in pressed.reverseObjectEnumerator) {
@@ -5260,26 +5737,22 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
 
     if (cleanTag.length > 0) {
         NSString *tagText = [NSString stringWithFormat:@"#%@ ", cleanTag];
-        NSUInteger offset = 0;
-        while (offset < tagText.length) {
-            NSUInteger chunkLength = MIN((NSUInteger)16, tagText.length - offset);
-            if (offset + chunkLength < tagText.length) {
-                unichar last = [tagText characterAtIndex:offset + chunkLength - 1];
-                unichar next = [tagText characterAtIndex:offset + chunkLength];
-                BOOL splitsSurrogatePair = last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF;
-                if (splitsSurrogatePair) chunkLength--;
-            }
-            NSString *chunk = [tagText substringWithRange:NSMakeRange(offset, chunkLength)];
-            if (![self postUnicodeChunk:chunk]) {
-                NSMutableDictionary *payload = [@{@"message": @"无法在备忘录中输入标签。"} mutableCopy];
-                if (originalActionId.length > 0) payload[@"actionId"] = originalActionId;
-                Emit(@"action_error", payload);
-                return;
-            }
-            offset += chunkLength;
+        if (![self postUnicodeChunks:tagText]) {
+            NSMutableDictionary *payload = [@{@"message": @"无法在备忘录中输入标签。"} mutableCopy];
+            if (originalActionId.length > 0) payload[@"actionId"] = originalActionId;
+            Emit(@"action_error", payload);
+            return;
         }
-        usleep(30000);
-        [self postKeyCode:0x24 modifiers:@[]];
+        __weak RemoteHelper *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            RemoteHelper *helper = weakSelf;
+            if (!helper || helper.stopped) return;
+            [helper postKeyCode:0x24 modifiers:@[]];
+            NSMutableDictionary *payload = [@{@"message": @"已新建备忘录并添加标签。"} mutableCopy];
+            if (originalActionId.length > 0) payload[@"actionId"] = originalActionId;
+            Emit(@"action_done", payload);
+        });
+        return;
     }
 
     NSMutableDictionary *payload = [@{@"message": @"已新建备忘录并添加标签。"} mutableCopy];
@@ -5294,6 +5767,7 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
     if (self.appSwitcherActive) [self finishAppSwitcher:NO];
     self.activeHeldModifierKeyCode = UINT16_MAX;
     self.keepCaptureOpen = NO;
+    self.probePeripheralUUID = nil;
     ATVVCaptureGate gate = self.captureGate;
     ATVVCaptureDisable(&gate);
     self.captureGate = gate;
@@ -5329,6 +5803,7 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
 #ifndef KKMIC_HELPER_TESTING
 int main(void) {
     @autoreleasepool {
+        signal(SIGPIPE, SIG_IGN);
         gOutputLock = [NSObject new];
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

@@ -79,12 +79,33 @@ struct ConnectionView: View {
                 }
             }
         }
+        .onChange(of: model.btleProfileStatus) { _ in
+            if shouldAutoExpandBtleRecovery {
+                withAnimation(DS.stateAnimation) {
+                    isBtleRecoveryExpanded = true
+                }
+            }
+        }
+        .onChange(of: model.btleLogRecoveryState) { _ in
+            if shouldAutoExpandBtleRecovery {
+                withAnimation(DS.stateAnimation) {
+                    isBtleRecoveryExpanded = true
+                }
+            }
+        }
         .onChange(of: model.shouldShowBtleLogRecoveryCard) { visible in
             if visible {
                 isBtleRecoveryExpanded = shouldAutoExpandBtleRecovery
             }
         }
-        .sheet(isPresented: $model.showIMEOnboardingGuide) {
+        .onChange(of: model.remoteBatteryLevel) { newLevel in
+            if newLevel == nil {
+                showBatteryInfoPopover = false
+            }
+        }
+        .sheet(isPresented: $model.showIMEOnboardingGuide, onDismiss: {
+            model.dismissIMEOnboardingGuide()
+        }) {
             IMEOnboardingGuideSheet(model: model)
         }
     }
@@ -123,12 +144,10 @@ struct ConnectionView: View {
                                 .fill(model.isRemoteBatteryLow ? Color.orange.opacity(0.14) : DS.subtleFill)
                         )
                         .contentShape(Capsule(style: .continuous))
-                        .onHover { hovering in
-                            showBatteryInfoPopover = hovering
-                        }
                         .onTapGesture {
                             showBatteryInfoPopover.toggle()
                         }
+                        .accessibilityAddTraits(.isButton)
                         .popover(isPresented: $showBatteryInfoPopover, arrowEdge: .top) {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 6) {
@@ -215,45 +234,48 @@ struct ConnectionView: View {
                     }
                     if model.connectedRemotes.count >= 2 {
                         let labelCounts = Dictionary(grouping: model.connectedRemotes, by: \.shortLabel).mapValues(\.count)
-                        HStack(spacing: 6) {
-                            ForEach(Array(model.connectedRemotes.enumerated()), id: \.element.id) { index, remote in
-                                let isActive = (remote.uuid == model.connectedPeripheralUUID)
-                                    || (model.connectedPeripheralUUID == nil && index == 0)
-                                let baseLabel = remote.shortLabel
-                                let pillLabel = (labelCounts[baseLabel] ?? 0) > 1
-                                    ? "\(baseLabel) #\(index + 1)"
-                                    : baseLabel
-                                Button {
-                                    model.selectActiveRemote(remote.uuid)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill((remote.voiceChannelReady && remote.hidConnected) ? Color.green : Color.orange)
-                                            .frame(width: 5, height: 5)
-                                        Text(pillLabel)
-                                            .font(.caption2.monospaced().weight(isActive ? .semibold : .regular))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Array(model.connectedRemotes.enumerated()), id: \.element.id) { index, remote in
+                                    let isActive = (remote.uuid == model.connectedPeripheralUUID)
+                                        || (model.connectedPeripheralUUID == nil && index == 0)
+                                    let baseLabel = remote.shortLabel
+                                    let pillLabel = (labelCounts[baseLabel] ?? 0) > 1
+                                        ? "\(baseLabel) #\(index + 1)"
+                                        : baseLabel
+                                    Button {
+                                        model.selectActiveRemote(remote.uuid)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill((remote.voiceChannelReady && remote.hidConnected) ? Color.green : Color.orange)
+                                                .frame(width: 5, height: 5)
+                                            Text(pillLabel)
+                                                .font(.caption2.monospaced().weight(isActive ? .semibold : .regular))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.8)
+                                        }
+                                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(isActive ? Color.accentColor.opacity(0.14) : DS.subtleFill)
+                                        )
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(
+                                                    isActive ? Color.accentColor.opacity(0.45) : DS.border,
+                                                    lineWidth: 1
+                                                )
+                                        )
                                     }
-                                    .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(isActive ? Color.accentColor.opacity(0.14) : DS.subtleFill)
-                                    )
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                isActive ? Color.accentColor.opacity(0.45) : DS.border,
-                                                lineWidth: 1
-                                            )
-                                    )
+                                    .buttonStyle(.plain)
+                                    .disabled(model.isRecording)
+                                    .help(remote.displayTitle)
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(model.isRecording)
-                                .help(remote.displayTitle)
                             }
+                            .padding(.horizontal, 2)
                         }
                     } else if let badge = model.remoteBatchBadgeText {
                         Text(badge)
@@ -335,7 +357,7 @@ struct ConnectionView: View {
 
                     if !model.isVirtualMicAvailable {
                         Text(
-                            DriverInstaller.isBundleInstalled
+                            model.isDriverBundleInstalled
                                 ? L10n.t("等待虚拟麦克风驱动生效", "Waiting for virtual mic driver…")
                                 : L10n.t("需先安装虚拟麦克风驱动", "Virtual mic driver required")
                         )
@@ -628,7 +650,7 @@ struct ConnectionView: View {
     }
 
     private var driverInstallBanner: some View {
-        let bundleOnDisk = DriverInstaller.isBundleInstalled
+        let bundleOnDisk = model.isDriverBundleInstalled
         return HStack(alignment: .center, spacing: DS.s12) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.title3)
@@ -688,6 +710,7 @@ struct ConnectionView: View {
                     }
                     .controlSize(.small)
                     .fixedSize()
+                    .disabled(model.isControlsLocked)
 
                     Button(L10n.t("重新安装", "Reinstall")) {
                         model.installDriver(reinstall: true)
@@ -1391,6 +1414,7 @@ struct ConnectionView: View {
                             .tint(.orange)
                             .controlSize(.small)
                             .fixedSize()
+                            .disabled(model.isCheckingBtleProfile)
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1474,6 +1498,7 @@ struct ConnectionView: View {
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
                                     .fixedSize()
+                                    .disabled(model.isControlsLocked || model.isDriverInstalling)
                                 } else {
                                     Button(L10n.t("安装描述文件", "Install Profile")) {
                                         model.installBluetoothLoggingProfile()
@@ -1481,6 +1506,7 @@ struct ConnectionView: View {
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
                                     .fixedSize()
+                                    .disabled(model.isControlsLocked || model.isDriverInstalling)
                                 }
                             }
 

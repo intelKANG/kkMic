@@ -2,7 +2,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/intelKANG/kkMic?style=flat-square&label=Release&color=007AFF)](https://github.com/intelKANG/kkMic/releases/latest)
 ![macOS 13.0+](https://img.shields.io/badge/macOS-13.0%2B-000000?style=flat-square&logo=apple&logoColor=white)
-![Apple Silicon & Intel](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-555555?style=flat-square)
+![Apple Silicon](https://img.shields.io/badge/Arch-Apple%20Silicon-555555?style=flat-square)
 ![Apple Notarized](https://img.shields.io/badge/Apple-Notarized-34C759?style=flat-square&logo=apple&logoColor=white)
 [![Driver License: GPL-3.0](https://img.shields.io/badge/Driver-GPL--3.0-blue?style=flat-square)](THIRD_PARTY_NOTICES.md)
 
@@ -28,7 +28,7 @@
 
 ## 安装
 
-1. 前往 [GitHub Releases](https://github.com/intelKANG/kkMic/releases/latest) 下载 `kkMic-1.2.0.dmg`（或 `kkMic.app.zip`）
+1. 前往 [GitHub Releases](https://github.com/intelKANG/kkMic/releases/latest) 下载 `kkMic-1.2.1.dmg`（或 `kkMic.app.zip`）
 2. 打开安装包并将 **`kkMic.app`** 拖入「应用程序（`/Applications`）」
 3. 打开 `kkMic`，按应用内引导完成驱动安装、权限授权与蓝牙配对即可
 
@@ -38,7 +38,7 @@
 
 | 项目 | 支持范围 |
 | --- | --- |
-| **系统** | macOS 13.0+（Apple Silicon & Intel），支持中文 / English 双语界面 |
+| **系统** | macOS 13.0+（Apple Silicon），支持中文 / English 双语界面 |
 | **遥控器** | Google TV / Chromecast 语音遥控器（`G9N9N` / `GY3LE`）及 Android TV ATVV 语音遥控器（含 `0x011B` / 短报文兼容批次） |
 | **语音输入软件** | 已完整适配 **微信输入法**（支持按住说话与单击模式）、**豆包输入法**、**Vokie**、**Typeless**；兼容 **Wispr Flow**、**Superwhisper**、**macOS 听写** 等自选麦克风语音软件 |
 | **快速笔记** | **Apple 备忘录**、**闪念笔记（SnapNote）** |

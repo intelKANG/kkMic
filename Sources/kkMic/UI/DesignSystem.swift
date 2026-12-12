@@ -52,18 +52,15 @@ enum StatusTone: Equatable, Sendable {
 struct Card<Content: View>: View {
     var padding: CGFloat = DS.s16
     var isHighlighted: Bool = false
-    var isDisabled: Bool = false
     @ViewBuilder var content: () -> Content
 
     init(
         padding: CGFloat = DS.s16,
         isHighlighted: Bool = false,
-        isDisabled: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.padding = padding
         self.isHighlighted = isHighlighted
-        self.isDisabled = isDisabled
         self.content = content
     }
 
@@ -82,13 +79,9 @@ struct Card<Content: View>: View {
                         lineWidth: isHighlighted ? 1.5 : 1
                     )
             )
-            .opacity(isDisabled ? 0.55 : 1.0)
             .animation(DS.stateAnimation, value: isHighlighted)
-            .animation(DS.stateAnimation, value: isDisabled)
     }
 }
-
-typealias KKCard = Card
 
 struct CardDivider: View {
     init() {}
@@ -102,39 +95,29 @@ struct CardDivider: View {
 
 struct SectionHeader<Trailing: View>: View {
     let title: String
-    var subtitle: String?
     var systemImage: String?
     @ViewBuilder var trailing: () -> Trailing
 
     init(
         _ title: String,
-        subtitle: String? = nil,
         systemImage: String? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
-        self.subtitle = subtitle
         self.systemImage = systemImage
         self.trailing = trailing
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: DS.s8) {
-            VStack(alignment: .leading, spacing: DS.s4) {
-                HStack(spacing: DS.s8) {
-                    if let systemImage {
-                        Image(systemName: systemImage)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                }
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.footnote)
+            HStack(spacing: DS.s8) {
+                if let systemImage {
+                    Image(systemName: systemImage)
                         .foregroundStyle(.secondary)
                 }
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
             }
             Spacer(minLength: DS.s8)
             trailing()
@@ -143,8 +126,8 @@ struct SectionHeader<Trailing: View>: View {
 }
 
 extension SectionHeader where Trailing == EmptyView {
-    init(_ title: String, subtitle: String? = nil, systemImage: String? = nil) {
-        self.init(title, subtitle: subtitle, systemImage: systemImage) {
+    init(_ title: String, systemImage: String? = nil) {
+        self.init(title, systemImage: systemImage) {
             EmptyView()
         }
     }
@@ -153,10 +136,9 @@ extension SectionHeader where Trailing == EmptyView {
 struct StatusDot: View {
     let tone: StatusTone
     var size: CGFloat = 8
-    var pulse: Bool? = nil
 
     private var shouldPulse: Bool {
-        pulse ?? tone.isPulsing
+        tone.isPulsing
     }
 
     var body: some View {
@@ -211,6 +193,8 @@ struct StatusPill: View {
 }
 
 struct AccentSwitchToggleStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: DS.s8) {
             configuration.label
@@ -237,9 +221,16 @@ struct AccentSwitchToggleStyle: ToggleStyle {
                         .shadow(color: Color.black.opacity(0.18), radius: 1.5, x: 0, y: 1)
                         .padding(2)
                 }
+                .opacity(isEnabled ? 1.0 : 0.45)
                 .animation(DS.stateAnimation, value: configuration.isOn)
+                .animation(DS.stateAnimation, value: isEnabled)
             }
             .buttonStyle(.plain)
+            .accessibilityValue(
+                configuration.isOn
+                    ? L10n.t("开启", "On")
+                    : L10n.t("关闭", "Off")
+            )
         }
     }
 }

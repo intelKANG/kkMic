@@ -284,4 +284,36 @@ final class ButtonMappingsTests: XCTestCase {
         XCTAssertEqual(sent.last?["target"] as? String, "space")
     }
 
+    func testSecurityValidationRejectsDangerousURLSchemesAndFiles() {
+        // Blocked URL schemes
+        for scheme in ["file", "FILE", "smb", "afp", "nfs", "vnc", "ssh", "applescript", "javascript", "data"] {
+            XCTAssertFalse(
+                ActionCatalog.isValid(.init(target: "openURL:\(scheme)://example.com/payload")),
+                "Scheme \(scheme) must be rejected"
+            )
+        }
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openURL:javascript:alert(1)")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openURL:data:text/html,hi")))
+
+        // Safe URL schemes still allowed
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openURL:https://example.com/path")))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openURL:raycast://extensions")))
+
+        // Blocked openFile paths: CR, NUL, traversal, executable script extensions
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/a\rb")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/a\0b")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/../etc/passwd")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/Users/test/..")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/run.command")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/run.COMMAND")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/run.tool")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/run.terminal")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/run.workflow")))
+        XCTAssertFalse(ActionCatalog.isValid(.init(target: "openFile:/tmp/run.workflow/")))
+
+        // Safe files still allowed
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openFile:/Users/test/notes.md")))
+        XCTAssertTrue(ActionCatalog.isValid(.init(target: "openFile:/tmp/version..2.txt")))
+    }
+
 }

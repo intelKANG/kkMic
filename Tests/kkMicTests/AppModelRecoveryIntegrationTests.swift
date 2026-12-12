@@ -1,5 +1,6 @@
 import Foundation
 import RemoteAudio
+import SnapNote
 import XCTest
 @testable import kkMic
 
@@ -818,5 +819,205 @@ final class AppModelRecoveryIntegrationTests: XCTestCase {
         XCTAssertEqual(model.connectedPeripheralUUID, uuidA)
         XCTAssertTrue(model.isRemoteConnected)
         XCTAssertFalse(model.shouldShowBtleLogRecoveryCard)
+    }
+
+    private final class MemoryKeychainBackend: SnapNoteKeychainBackend, @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String: Data] = [:]
+        private(set) var writeCount: Int = 0
+
+        func exists(service: String, account: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage["\(service):\(account)"] != nil
+        }
+
+        func read(service: String, account: String) throws -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage["\(service):\(account)"]
+        }
+
+        func write(service: String, account: String, value: Data) throws {
+            lock.lock()
+            writeCount += 1
+            storage["\(service):\(account)"] = value
+            lock.unlock()
+        }
+
+        func delete(service: String, account: String) throws {
+            lock.lock()
+            storage.removeValue(forKey: "\(service):\(account)")
+            lock.unlock()
+        }
+    }
+
+    func testMultiRemoteRecordingGuardsAndHIDDisconnectCancellation() {
+        let h = makeHarness()
+        defer { h.cleanup() }
+        let model = h.model
+
+        let uuidA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let uuidB = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+
+        // Connect two standard remotes (A and B)
+        for uuid in [uuidA, uuidB] {
+            model.handleHelperMessage(["type": "ble_connected", "peripheralUuid": uuid.uuidString, "name": "Remote"])
+            model.handleHelperMessage(["type": "hid_connected", "peripheralUuid": uuid.uuidString, "modelFamily": "g9n9n", "variant": "g9n9n_0110"])
+            model.handleHelperMessage(["type": "device_ready", "peripheralUuid": uuid.uuidString, "modelFamily": "g9n9n", "variant": "g9n9n_0110"])
+        }
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidA)
+
+        // Start voice on Remote A -> phase enters .starting (before first audio_frame)
+        model.handleHelperMessage(["type": "voice_press", "reason": 3, "peripheralUuid": uuidA.uuidString])
+        if case .starting = model.voicePhase {
+            // Expected
+        } else {
+            XCTFail("Expected .starting voicePhase, got \(model.voicePhase)")
+        }
+
+        // 1. selectActiveRemote must be blocked during .starting
+        model.selectActiveRemote(uuidB)
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidA, "selectActiveRemote must not switch remotes during .starting")
+
+        // 2. applyMappings must throw .recordingInProgress during .starting
+        XCTAssertThrowsError(try model.applyMappings(.defaults)) { error in
+            XCTAssertEqual(error as? MappingError, .recordingInProgress)
+        }
+
+        // 3. Non-active remote voice_press & voice_release must be ignored while A is starting/recording
+        model.handleHelperMessage(["type": "voice_press", "reason": 3, "peripheralUuid": uuidB.uuidString])
+        model.handleHelperMessage(["type": "voice_release", "shortTap": true, "peripheralUuid": uuidB.uuidString])
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidA)
+        if case .starting = model.voicePhase {
+            // Still starting on A
+        } else {
+            XCTFail("Non-active remote voice events must not disrupt active .starting session, got \(model.voicePhase)")
+        }
+
+        // Transition to .recording with a real audio_frame
+        let pcm = Data(repeating: 0x01, count: 640)
+        model.handleHelperMessage([
+            "type": "audio_frame",
+            "sampleRate": 16_000,
+            "_pcmData": pcm
+        ])
+        XCTAssertTrue(model.isRecording)
+
+        // Non-active remote voice_press during .recording must also be ignored
+        model.handleHelperMessage(["type": "voice_press", "reason": 3, "peripheralUuid": uuidB.uuidString])
+        XCTAssertTrue(model.isRecording)
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidA)
+
+        // 4. hid_disconnected for recording Remote A while Remote B remains connected:
+        //    must cancel active recording and cleanly switch to Remote B!
+        model.handleHelperMessage(["type": "hid_disconnected", "peripheralUuid": uuidA.uuidString])
+        XCTAssertFalse(model.isRecording, "Active recording must be cancelled when recording remote disconnects")
+        if case .idle = model.voicePhase {
+            // Expected
+        } else {
+            XCTFail("Expected .idle voicePhase after recording remote disconnected, got \(model.voicePhase)")
+        }
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidB)
+        XCTAssertTrue(model.isRemoteConnected)
+    }
+
+    func testDeviceErrorDeterministicallyFailsOverToNextReadyRemote() {
+        let h = makeHarness()
+        defer { h.cleanup() }
+        let model = h.model
+
+        let uuidA = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
+        let uuidB = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
+        let uuidC = UUID(uuidString: "CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC")!
+
+        for uuid in [uuidA, uuidB, uuidC] {
+            model.handleHelperMessage(["type": "ble_connected", "peripheralUuid": uuid.uuidString])
+            model.handleHelperMessage(["type": "hid_connected", "peripheralUuid": uuid.uuidString])
+            model.handleHelperMessage(["type": "device_ready", "peripheralUuid": uuid.uuidString])
+        }
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidA)
+
+        // device_error on A must deterministically fail over to B (first ready in remoteOrder)
+        model.handleHelperMessage(["type": "device_error", "peripheralUuid": uuidA.uuidString, "message": "oops"])
+        XCTAssertEqual(model.connectedPeripheralUUID, uuidB)
+        XCTAssertTrue(model.voiceChannelReady)
+        XCTAssertEqual(model.connectionPhase, .voiceReady)
+    }
+
+    func testSaveQuickNoteConfigurationDoesNotWriteKeychainOnValidationFailure() {
+        let suiteName = "local.kkvoice.snapnote.validation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let updater = AppUpdater(
+            userDefaults: defaults,
+            currentVersionProvider: { "1.2.0" },
+            enablePeriodicTimer: false
+        )
+        let keychain = MemoryKeychainBackend()
+        let tokenStore = SnapNoteTokenStore(backend: keychain)
+        let model = AppModel(
+            autoRefreshDevices: false,
+            updater: updater,
+            audioOutput: MockRemoteAudioOutput(),
+            commandSender: { _ in },
+            shortcutSender: {},
+            targetCapturingCheck: { false },
+            btleDefaults: defaults,
+            mappingDefaults: defaults,
+            snapTokenStore: tokenStore
+        )
+        defer { model.shutdown() }
+
+        // 1. Missing/invalid shortcut must fail BEFORE writing token to Keychain
+        let missingShortcutOK = model.saveQuickNoteConfiguration(
+            provider: .snapNote,
+            tagName: "Quick",
+            token: "super-secret-token",
+            shortcutEncoded: nil,
+            mcpEndpoint: "http://127.0.0.1:31090/snapnote/data-source/mcp",
+            mcpPort: "31090"
+        )
+        XCTAssertFalse(missingShortcutOK)
+        XCTAssertEqual(keychain.writeCount, 0, "Keychain must NOT be written when shortcut validation fails")
+        XCTAssertFalse(model.hasSnapNoteToken)
+
+        // 2. Invalid port must fail BEFORE writing token to Keychain
+        let badPortOK = model.saveQuickNoteConfiguration(
+            provider: .snapNote,
+            tagName: "Quick",
+            token: "super-secret-token",
+            shortcutEncoded: "shortcut:command+option:N",
+            mcpEndpoint: "http://127.0.0.1:31090/snapnote/data-source/mcp",
+            mcpPort: "99999"
+        )
+        XCTAssertFalse(badPortOK)
+        XCTAssertEqual(keychain.writeCount, 0, "Keychain must NOT be written when port validation fails")
+
+        // 3. Invalid URL must fail BEFORE writing token to Keychain
+        let badURLOK = model.saveQuickNoteConfiguration(
+            provider: .snapNote,
+            tagName: "Quick",
+            token: "super-secret-token",
+            shortcutEncoded: "shortcut:command+option:N",
+            mcpEndpoint: "ftp://invalid-scheme",
+            mcpPort: nil
+        )
+        XCTAssertFalse(badURLOK)
+        XCTAssertEqual(keychain.writeCount, 0, "Keychain must NOT be written when URL validation fails")
+
+        // 4. Valid configuration saves token once and updates state
+        let validOK = model.saveQuickNoteConfiguration(
+            provider: .snapNote,
+            tagName: "Quick",
+            token: "super-secret-token",
+            shortcutEncoded: "shortcut:command+option:N",
+            mcpEndpoint: "http://127.0.0.1:31090/snapnote/data-source/mcp",
+            mcpPort: "31090"
+        )
+        XCTAssertTrue(validOK)
+        XCTAssertEqual(keychain.writeCount, 1)
+        XCTAssertTrue(model.hasSnapNoteToken)
     }
 }
