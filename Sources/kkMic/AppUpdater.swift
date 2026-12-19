@@ -382,6 +382,10 @@ public final class AppUpdater: ObservableObject {
 
         do {
             let data = try await releaseDataFetcher(Self.latestReleaseAPIURL)
+            guard !Task.isCancelled, userInitiated || autoCheckEnabled else {
+                state = latestAvailableRelease.map(State.updateAvailable) ?? .idle
+                return
+            }
             let releaseInfo = try Self.parseLatestRelease(from: data)
             guard let remoteSemVer = SemanticVersion(releaseInfo.tagName) ?? SemanticVersion(releaseInfo.version) else {
                 throw AppUpdaterError.invalidReleaseResponse
@@ -393,7 +397,7 @@ public final class AppUpdater: ObservableObject {
 
                 let allowedToAct = canPresentOrAutoInstall?() ?? true
                 if !userInitiated && autoDownloadAndInstall && allowedToAct {
-                    await installUpdateAsync(releaseInfo)
+                    await installUpdateAsync(releaseInfo, automatic: true)
                 } else if userInitiated || allowedToAct {
                     let shouldInstall: Bool
                     if let alertPresenter {
@@ -438,8 +442,22 @@ public final class AppUpdater: ObservableObject {
         }
     }
 
-    public func installUpdateAsync(_ info: ReleaseInfo) async {
+    public func installUpdateAsync(_ info: ReleaseInfo, automatic: Bool = false) async {
         guard !isBusy else { return }
+        func mayReplace() -> Bool {
+            !Task.isCancelled && (!automatic || (autoCheckEnabled && autoDownloadAndInstall))
+                && (canPresentOrAutoInstall?() ?? true)
+        }
+        guard mayReplace() else {
+            state = .updateAvailable(info)
+            return
+        }
+        guard let expectedVersion = SemanticVersion(info.version),
+              let installedVersion = SemanticVersion(currentVersionProvider()),
+              expectedVersion > installedVersion else {
+            state = .failed(AppUpdaterError.invalidReleaseResponse.localizedDescription)
+            return
+        }
         guard Self.isAllowedDownloadURL(info.downloadURL) else {
             state = .failed(AppUpdaterError.downloadFailed(
                 L10n.t("不受信任的更新下载地址", "Untrusted update download URL")
@@ -505,6 +523,13 @@ public final class AppUpdater: ObservableObject {
                     throw AppUpdaterError.appBundleNotFoundInArchive
                 }
                 try verifier(appURL, currentBundleURL)
+                let metadata = NSDictionary(contentsOf: appURL.appendingPathComponent("Contents/Info.plist"))
+                guard let actual = metadata?["CFBundleShortVersionString"] as? String,
+                      SemanticVersion(actual) == expectedVersion else {
+                    throw AppUpdaterError.downloadFailed(
+                        L10n.t("安装包版本与所选更新不一致", "The app version does not match the selected update.")
+                    )
+                }
                 Self.stripQuarantineAttribute(at: appURL)
                 return appURL
             }.value
@@ -514,6 +539,12 @@ public final class AppUpdater: ObservableObject {
                 externalZipToClean = nil
             }
 
+            // Voice input or a note can start while downloading or verifying.
+            guard mayReplace() else {
+                try? FileManager.default.removeItem(at: stageRoot)
+                state = .updateAvailable(info)
+                return
+            }
             let targetBundleURL = Self.resolveTargetAppBundleURL(from: currentBundleURL)
             try installerLauncher(stagedAppURL, targetBundleURL, stageRoot)
         } catch {
@@ -761,7 +792,7 @@ public final class AppUpdater: ObservableObject {
         let backupApp = DriverInstaller.shellSingleQuoted((stagingRootPath as NSString).appendingPathComponent("previous-kkMic.app"))
         let ownerSpec = "\(getuid()):\(getgid())"
 
-        let adminCommand = "/usr/bin/codesign --verify --deep --strict \(staged) && (if [ -e \(target) ]; then /bin/mv \(target) \(backupApp) && { /usr/bin/ditto \(staged) \(target) && /usr/sbin/chown -R \(ownerSpec) \(target) || { /bin/rm -rf \(target); /bin/mv \(backupApp) \(target); exit 1; }; }; else /usr/bin/ditto \(staged) \(target) && /usr/sbin/chown -R \(ownerSpec) \(target); fi) && (/usr/bin/xattr -dr com.apple.quarantine \(target) || true) && /bin/rm -rf \(backupApp)"
+        let adminCommand = "/usr/bin/codesign --verify --deep --strict \(staged) && (if [ -e \(target) ]; then /bin/mv \(target) \(backupApp) && { /usr/bin/ditto \(staged) \(target) && /usr/bin/codesign --verify --deep --strict \(target) && /usr/sbin/chown -R \(ownerSpec) \(target) || { /bin/rm -rf \(target); /bin/mv \(backupApp) \(target); exit 1; }; }; else /usr/bin/ditto \(staged) \(target) && /usr/bin/codesign --verify --deep --strict \(target) && /usr/sbin/chown -R \(ownerSpec) \(target); fi) && (/usr/bin/xattr -dr com.apple.quarantine \(target) || true) && /bin/rm -rf \(backupApp)"
         let escapedAdminCommand = DriverInstaller.appleScriptStringEscaped(adminCommand)
 
         return """
@@ -774,6 +805,9 @@ public final class AppUpdater: ObservableObject {
           fi
           /bin/sleep 0.25
         done
+        if kill -0 "$pid" 2>/dev/null; then
+          exit 1
+        fi
         /usr/bin/codesign --verify --deep --strict \(staged)
         replaced=0
         if [ -w \(targetDir) ]; then
@@ -784,14 +818,14 @@ public final class AppUpdater: ObservableObject {
             moved_backup=1
           fi
           if [ "$moved_backup" -eq 1 ]; then
-            if /usr/bin/ditto \(staged) \(target) 2>/dev/null; then
+            if /usr/bin/ditto \(staged) \(target) 2>/dev/null && /usr/bin/codesign --verify --deep --strict \(target); then
               /usr/bin/xattr -dr com.apple.quarantine \(target) 2>/dev/null || true
               /bin/rm -rf \(backupApp) 2>/dev/null || true
               replaced=1
             else
-              /bin/rm -rf \(target) 2>/dev/null || true
+              /bin/rm -rf \(target) 2>/dev/null || exit 1
               if [ -e \(backupApp) ]; then
-                /bin/mv \(backupApp) \(target) 2>/dev/null || true
+                /bin/mv \(backupApp) \(target) 2>/dev/null || exit 1
               fi
             fi
           fi

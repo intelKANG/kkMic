@@ -150,6 +150,29 @@ final class AppModelRecoveryIntegrationTests: XCTestCase {
 
     // MARK: - 1. IPC Metadata Parsing & Batch Badges
 
+    func testNoteActionFencesRecordingAndUpdatesUntilMatchingReply() throws {
+        let h = makeHarness()
+        defer { h.cleanup() }
+        let model = h.model
+        model.quickNoteProvider = .appleNotes
+        model.createSnapNote()
+        XCTAssertTrue(model.isSnapNoteBusy)
+        XCTAssertEqual(model.updater.canPresentOrAutoInstall?(), false)
+        model.createSnapNote()
+        let sent = h.commands().filter { $0["target"] as? String == "appleNotesNewNote" }
+        XCTAssertEqual(sent.count, 1)
+        let id = try XCTUnwrap(sent.first?["actionId"] as? String)
+        model.handleHelperMessage(["type": "action_done", "actionId": UUID().uuidString])
+        XCTAssertTrue(model.isSnapNoteBusy)
+        model.handleHelperMessage(["type": "action_error", "actionId": id])
+        XCTAssertFalse(model.isSnapNoteBusy)
+        XCTAssertEqual(model.updater.canPresentOrAutoInstall?(), true)
+        model.createSnapNote()
+        XCTAssertTrue(model.isSnapNoteBusy)
+        model.handleHelperMessage(["type": "helper_process_exited"])
+        XCTAssertFalse(model.isSnapNoteBusy)
+    }
+
     func testIPCMetadataParsingAndBatchBadges() {
         let h = makeHarness()
         defer { h.cleanup() }

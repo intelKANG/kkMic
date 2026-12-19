@@ -67,8 +67,8 @@ public final class RemotePCMBuffer {
     /// Holds draining queued PCM until the given monotonic uptime while continuing to buffer incoming frames.
     public func holdRender(until uptime: TimeInterval) {
         guard uptime.isFinite, uptime > 0 else { return }
-        let clamped = min(uptime, Double(Int64.max) / 1_000_000_000.0)
-        let targetNsec = Int64(clamped * 1_000_000_000.0)
+        let nanoseconds = uptime * 1_000_000_000.0
+        let targetNsec = nanoseconds >= Double(Int64.max) ? Int64.max : Int64(nanoseconds)
         while true {
             let current = holdUntilUptimeNsec.load()
             if targetNsec <= current { return }

@@ -9,6 +9,17 @@ final class RemoteBridgeTests: XCTestCase {
         XCTAssertEqual(result.compactMap { $0["type"] as? String }, ["ready", "next"])
     }
 
+    func testOversizedFrameDropsAllFragmentsUntilNewline() {
+        var decoder = JSONLineDecoder()
+        let overLimit = Data(repeating: 65, count: 2 * 1024 * 1024 + 1)
+        XCTAssertTrue(decoder.append(overLimit).isEmpty)
+        let messages = decoder.append(Data(#"{"type":"partial"}"#.utf8) + Data("\n{\"type\":\"ready\"}\n".utf8))
+        XCTAssertEqual(messages.compactMap { $0["type"] as? String }, ["ready"])
+        _ = decoder.append(overLimit)
+        decoder.reset()
+        XCTAssertEqual(decoder.append(Data("{}\n".utf8)).count, 1)
+    }
+
     func testHelperLifecycleWithFakeProcess() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -18,7 +29,7 @@ final class RemoteBridgeTests: XCTestCase {
         #!/bin/sh
         while IFS= read -r line; do
           case "$line" in
-            *configure*) printf '{"type":"configured"}\\n' ;;
+            *configure*) printf '{"type":"configured"}\\n{"type":"late_press"}\\n' ;;
             *shutdown*) printf '{"type":"helper_stopped"}\\n'; exit 0 ;;
           esac
         done
@@ -31,6 +42,7 @@ final class RemoteBridgeTests: XCTestCase {
         bridge.onMessage = { message in
             switch message["type"] as? String {
             case "configured": configured.fulfill(); bridge.stop()
+            case "late_press": XCTFail("Do not forward the rest of a batch after stopping")
             case "helper_process_exited": exited.fulfill()
             default: break
             }

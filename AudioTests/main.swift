@@ -209,6 +209,13 @@ do {
     expect(source2 == .remote, "session 2 uses remote")
     expect(inputDriver.startedUID == nil, "Mac mic never opened during remote session")
     expect(router.receiveRemotePCM(pcm([16384, 16384])), "remote PCM accepted during remote session")
+    let longHold = RemotePCMBuffer()
+    let held = UUID()
+    longHold.start(session: held)
+    longHold.holdRender(until: .greatestFiniteMagnitude)
+    expect(longHold.appendPCM16LE(Data([0, 64]), session: held), "queue during long hold")
+    expect(longHold.render(frameCount: 1, session: held) == [0, 0], "long hold saturates")
+    expect(longHold.stop(session: held), "release long hold")
     // Pre-roll hold keeps samples buffered until the deadline expires, then drains them intact.
     let holdBuffer = RemotePCMBuffer(capacityFrames: 480)
     let holdSession = UUID()

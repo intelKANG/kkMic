@@ -157,6 +157,64 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertFalse(upToDateUpdater.hasUpdateAvailable)
     }
 
+    func testDisableBackgroundCheckWhileRequestIsPending() async {
+        let json = Data(#"{"tag_name":"v2.0.0","assets":[{"name":"kkMic.zip","browser_download_url":"https://github.com/intelKANG/kkMic/kkMic.zip"}]}"#.utf8)
+        let updater = AppUpdater(userDefaults: defaults, currentVersionProvider: { "1.0.0" },
+            releaseDataFetcher: { _ in
+                try await Task.sleep(nanoseconds: 20_000_000)
+                return json
+            }, alertPresenter: { _ in XCTFail("Disabled background check prompted"); return false },
+            enablePeriodicTimer: false)
+        let task = Task { await updater.checkForUpdatesAsync(userInitiated: false) }
+        await Task.yield()
+        updater.autoCheckEnabled = false
+        await task.value
+        XCTAssertFalse(updater.isBusy)
+        XCTAssertNil(updater.availableRelease)
+    }
+
+    func testReplacementPreservesBackupIfCopyAndRestoreFail() throws {
+        let target = tempRoot.appendingPathComponent("original.app")
+        let stage = tempRoot.appendingPathComponent("staging")
+        let source = stage.appendingPathComponent("update.app")
+        let backup = stage.appendingPathComponent("previous-kkMic.app")
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: target)
+        try Data("updated".utf8).write(to: source)
+        let quote = DriverInstaller.shellSingleQuoted
+        let script = AppUpdater.makeRelaunchScript(currentPID: 2147483647, stagedAppPath: source.path,
+                                                   targetAppPath: target.path, stagingRootPath: stage.path)
+        let admin = try XCTUnwrap(script.range(of: "/usr/bin/osascript"))
+        // Only run the unprivileged part with disposable files and simulated failures.
+        let simulated = script[..<admin.lowerBound]
+            .replacingOccurrences(of: "/usr/bin/codesign --verify --deep --strict", with: "true")
+            .replacingOccurrences(of: "/usr/bin/ditto", with: "false")
+            .replacingOccurrences(of: "/bin/mv " + quote(backup.path), with: "false " + quote(backup.path))
+            + "exit 90\nfi\n"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-c", simulated]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 1, "A failed rollback must not retry with admin rights")
+        XCTAssertEqual(try Data(contentsOf: backup), Data("original".utf8))
+    }
+
+    func testRelaunchAbortsIfAppStillRunning() throws {
+        let marker = tempRoot.appendingPathComponent("replaced")
+        let script = AppUpdater.makeRelaunchScript(currentPID: ProcessInfo.processInfo.processIdentifier,
+            stagedAppPath: "test", targetAppPath: "test", stagingRootPath: "test")
+        let verify = try XCTUnwrap(script.range(of: "/usr/bin/codesign"))
+        let waitOnly = script[..<verify.lowerBound].replacingOccurrences(of: "/bin/sleep 0.25", with: "true")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-c", waitOnly + "touch " + DriverInstaller.shellSingleQuoted(marker.path)]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertNotEqual(p.terminationStatus, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func testInstallUpdateExtractsVerifiesBundleAndLaunchesReplacement() async throws {
         // Create a valid signed dummy kkMic.app inside a zip archive
         let buildArea = tempRoot.appendingPathComponent("build-area", isDirectory: true)
@@ -248,6 +306,21 @@ final class AppUpdaterTests: XCTestCase {
             htmlURL: AppUpdater.releasesPageURL
         )
 
+        let wrongVersion = ReleaseInfo(version: "0.3.0", tagName: "v0.3.0", downloadURL: releaseInfo.downloadURL,
+                                       assetName: releaseInfo.assetName, notes: "", htmlURL: releaseInfo.htmlURL)
+        await updater.installUpdateAsync(wrongVersion)
+        XCTAssertFalse(capture.verifiedStagedAppExists)
+        guard case .failed = updater.state else { return XCTFail("Wrong version allowed") }
+        // Starting a recording during download must prevent the relaunch.
+        var readyChecks = 0
+        updater.canPresentOrAutoInstall = {
+            readyChecks += 1
+            return readyChecks == 1
+        }
+        await updater.installUpdateAsync(releaseInfo)
+        XCTAssertEqual(updater.availableRelease, releaseInfo)
+        XCTAssertFalse(capture.verifiedStagedAppExists)
+        updater.canPresentOrAutoInstall = { true }
         await updater.installUpdateAsync(releaseInfo)
         XCTAssertTrue(capture.verifiedStagedAppExists)
         XCTAssertEqual(capture.launchedTargetPath, currentAppURL.path)

@@ -552,6 +552,9 @@ final class AppModel: ObservableObject {
 
     private let bridge = RemoteBridge()
     private let snapTokenStore: SnapNoteTokenStore
+    private var noteSessionID: UUID?
+    private var appleNoteActionID: String?
+    private var lastSnapNoteAttempt: TimeInterval?
     private var snapAdapter: SnapNoteHelperActionAdapter?
     private var snapTask: Task<Void, Never>? {
         didSet { isSnapNoteBusy = (snapTask != nil) }
@@ -1061,7 +1064,8 @@ final class AppModel: ObservableObject {
             }
         resolvedUpdater.canPresentOrAutoInstall = { [weak self] in
             guard let self else { return true }
-            return !self.isRecording
+            return !self.isRecording && !self.isVoiceActive() && !self.pendingColdStartVoiceWake
+                && !self.isSnapNoteBusy && !self.isDriverInstalling
         }
 
         updateCustomShortcutTitles()
@@ -1995,10 +1999,13 @@ final class AppModel: ObservableObject {
                 keyboardModifiers: wakeDefinition?.modifiers ?? [],
                 keyboardPassThrough: passThrough
             )
+            let sessionID = UUID()
+            noteSessionID = sessionID
             snapAdapter = SnapNoteHelperActionAdapter(cancellationAcknowledgementSupported: true) { [weak self] message in
                 DispatchQueue.main.async { [weak self] in
-                    do { try self?.bridge.send(message.wireFields) }
-                    catch { Task { await self?.snapAdapter?.helperDisconnected() } }
+                    guard let self, self.noteSessionID == sessionID, let adapter = self.snapAdapter else { return }
+                    do { try self.sendHelperCommand(message.wireFields) }
+                    catch { Task { await adapter.helperDisconnected() } }
                 }
             }
             isSessionActive = true
@@ -2053,9 +2060,7 @@ final class AppModel: ObservableObject {
         cancelDelayedPreWake()
         pendingDelayedStartSound = false
         stopInputAppWatchdog()
-        snapTask?.cancel()
-        if let adapter = snapAdapter { Task { await adapter.helperDisconnected() } }
-        snapAdapter = nil
+        stopNoteActions()
         voice.cancel()
         recordingRemoteUUID = nil
         cancelColdStartVoiceWake(disableEscapeCancel: true)
@@ -2860,7 +2865,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func stopNoteActions() {
+        noteSessionID = nil
+        appleNoteActionID = nil
+        snapTask?.cancel()
+        snapTask = nil
+        if let adapter = snapAdapter { Task { await adapter.helperDisconnected() } }
+        snapAdapter = nil
+    }
+
     func createSnapNote() {
+        guard !pendingColdStartVoiceWake else {
+            statusText = L10n.t("正在准备收音，稍后再试", "Waiting for voice input")
+            return
+        }
         let rawTag = UserDefaults.standard.string(forKey: snapTagKey) ?? snapNoteTagName
         let tagName = SnapNoteCoordinator.validTagName(rawTag)
             ? rawTag.trimmingCharacters(in: .whitespaces)
@@ -2870,15 +2888,28 @@ final class AppModel: ObservableObject {
             guard snapTask == nil else { statusText = L10n.t("正在新建备忘录…", "Creating Apple Note…"); return }
             guard isSessionActive else { statusText = L10n.t("未连接遥控器", "Remote not connected"); return }
             guard case .idle = voice.phase else { statusText = L10n.t("收音中，无法操作", "Unavailable while recording"); return }
+            let id = UUID().uuidString.lowercased()
+            appleNoteActionID = id
+            snapTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+                guard let self, self.appleNoteActionID == id else { return }
+                try? self.sendHelperCommand(["type": "cancel_snapnote_action", "actionId": id])
+                self.appleNoteActionID = nil
+                self.snapTask = nil
+                self.statusText = L10n.t("备忘录操作超时，请检查是否已创建", "Apple Notes timed out. Check whether the note was created.")
+            }
             do {
                 statusText = L10n.t("正在新建备忘录…", "Creating Apple Note…")
-                try bridge.send([
+                try sendHelperCommand([
                     "type": "post_key",
                     "target": "appleNotesNewNote",
-                    "actionId": UUID().uuidString.lowercased(),
+                    "actionId": id,
                     "tag": tagName
                 ])
             } catch {
+                appleNoteActionID = nil
+                snapTask?.cancel()
+                snapTask = nil
                 statusText = L10n.f("新建备忘录失败：%@", "Failed to create Apple Note: %@", error.localizedDescription)
             }
             return
@@ -2891,7 +2922,12 @@ final class AppModel: ObservableObject {
             statusText = L10n.t("未设置闪念笔记快捷键", "SnapNote shortcut not configured")
             return
         }
-        let endpointURL = Self.normalizeMCPEndpoint(snapNoteMCPEndpoint)?.url ?? SnapNoteLocalTransport.endpoint
+        // Each request creates a new coordinator, so enforce its cooldown across requests too.
+        if let last = lastSnapNoteAttempt, clock() - last < 2.5 { return }
+        guard let endpointURL = Self.normalizeMCPEndpoint(snapNoteMCPEndpoint)?.url else {
+            statusText = L10n.t("MCP 地址无效，请检查格式", "Invalid MCP URL format")
+            return
+        }
         do {
             guard let token = try snapTokenStore.load() else {
                 statusText = L10n.t("未配置闪念笔记 Token", "SnapNote token not configured")
@@ -2904,7 +2940,8 @@ final class AppModel: ObservableObject {
             statusText = L10n.t("正在新建闪念笔记…", "Creating SnapNote…")
             snapTask = Task { @MainActor [weak self] in
                 let result = await coordinator.createAndTag(shortcut: shortcut, tagName: tagName)
-                guard let self else { return }
+                guard let self, self.snapAdapter === adapter, !Task.isCancelled else { return }
+                if result.noteMayExist { self.lastSnapNoteAttempt = self.clock() }
                 self.snapTask = nil
                 if result.succeeded {
                     self.statusText = L10n.t("已创建闪念笔记", "SnapNote created")
@@ -3045,6 +3082,12 @@ final class AppModel: ObservableObject {
            let adapter = snapAdapter {
             let prevented = message["prevented"] as? Bool
             Task { await adapter.handleHelperEvent(type: type, actionID: id, prevented: prevented) }
+        }
+        if let id = appleNoteActionID, message["actionId"] as? String == id,
+           messageType == "action_done" || messageType == "action_error" {
+            appleNoteActionID = nil
+            snapTask?.cancel()
+            snapTask = nil
         }
         keyboardStatus.receive(message)
         let nextKeyboardState: KeyboardListenerStatus.State
@@ -3609,9 +3652,7 @@ final class AppModel: ObservableObject {
             cancelDelayedPreWake()
             pendingDelayedStartSound = false
             stopInputAppWatchdog()
-            snapTask?.cancel()
-            if let adapter = snapAdapter { Task { await adapter.helperDisconnected() } }
-            snapAdapter = nil
+            stopNoteActions()
             buttonDispatcher.reset()
             cancelColdStartVoiceWake(disableEscapeCancel: false)
             voice.cancel()

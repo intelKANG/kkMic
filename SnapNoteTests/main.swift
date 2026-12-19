@@ -190,6 +190,11 @@ func waitFor(_ test: @Sendable () -> Bool) async throws {
         let ambiguousWrites = await ambiguousService.writes()
         expect(ambiguousWrites.isEmpty, "multiple candidates not tagged")
 
+        let changed = MockService([[:], [:], [noteID:marker], [:], [otherID:concurrent], [otherID:concurrent]])
+        let changedResult = await SnapNoteCoordinator(client:changed, native:MockNative(), isRecording:{false}, nowMs:{1000}, delay:{_ in}).createAndTag(shortcut:"shortcut:command:N")
+        let changedWrites = await changed.writes()
+        expect(changedResult.error == .multipleCandidates && changedWrites.isEmpty, "candidate identity changed between polls")
+
         let modified = SnapNoteRecord(id:noteID, createdAtMs:1000, title:"已有内容", bodyPreview:"已有内容", preview:"已有内容", plainTextCount:4, tagNames:[])
         let rejectedService = MockService([[:], [:], [noteID:modified]])
         let rejected = await SnapNoteCoordinator(client:rejectedService, native:MockNative(), isRecording:{false}, nowMs:{1000}, delay:{_ in}).createAndTag(shortcut:"shortcut:command:N")

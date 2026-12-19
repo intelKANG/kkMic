@@ -5747,6 +5747,12 @@ static BOOL AXElementIsFocusedInApp(AXUIElementRef target, AXUIElementRef appRef
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             RemoteHelper *helper = weakSelf;
             if (!helper || helper.stopped) return;
+            if (![NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier isEqualToString:@"com.apple.Notes"]) {
+                NSMutableDictionary *failure = [@{@"message": @"备忘录没有保持在前台，未发送回车。"} mutableCopy];
+                if (originalActionId.length > 0) failure[@"actionId"] = originalActionId;
+                Emit(@"action_error", failure);
+                return;
+            }
             [helper postKeyCode:0x24 modifiers:@[]];
             NSMutableDictionary *payload = [@{@"message": @"已新建备忘录并添加标签。"} mutableCopy];
             if (originalActionId.length > 0) payload[@"actionId"] = originalActionId;

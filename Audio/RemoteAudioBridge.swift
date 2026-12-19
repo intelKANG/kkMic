@@ -83,10 +83,8 @@ public final class RemoteAudioBridge {
 
     public func holdPlayback(for duration: TimeInterval) {
         guard duration > 0 else { return }
-        lifecycleLock.lock()
-        let active = (session != nil)
-        lifecycleLock.unlock()
-        guard active else { return }
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
+        guard session != nil else { return }
         buffer.holdRender(until: KKCoreAudioHelpers.monotonicUptimeSeconds() + duration)
     }
 

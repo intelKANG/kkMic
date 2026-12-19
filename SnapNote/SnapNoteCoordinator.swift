@@ -86,7 +86,7 @@ public actor SnapNoteCoordinator {
             try await Self.before(deadline) { try await native.performNewNote(shortcut: shortcut, actionID: actionID) }
             try Task.checkCancellation()
             phase = .identifying
-            var previous: (UUID, Int64)?
+            var observed: (UUID, Int64)?
             var stable = 0
             var candidate: SnapNoteRecord?
             for attempt in 0..<20 {
@@ -95,7 +95,7 @@ public actor SnapNoteCoordinator {
                 let current = try await Self.before(deadline) { try await client.recent() }
                 let additions = current.values.filter { baselineB[$0.id] == nil }
                 guard additions.count <= 1 else { throw SnapNoteError.multipleCandidates }
-                guard let record = additions.first else { previous = nil; stable = 0; continue }
+                guard let record = additions.first else { stable = 0; continue }
                 let minCreatedAt = triggerAt > Int64.min + 2000 ? triggerAt - 2000 : Int64.min
                 guard !record.isArchived, !record.isDeleted,
                       record.createdAtMs >= minCreatedAt, record.createdAtMs <= nowMs() + 2500 else { throw SnapNoteError.candidateRejected }
@@ -103,8 +103,14 @@ public actor SnapNoteCoordinator {
                 guard record.plainTextCount == 1, trimmed(record.title) == ".",
                       trimmed(record.bodyPreview).isEmpty || trimmed(record.bodyPreview) == ".",
                       trimmed(record.preview).isEmpty || trimmed(record.preview) == "." else { throw SnapNoteError.candidateRejected }
-                if let last = previous, last.0 == record.id && last.1 == record.createdAtMs { stable += 1 }
-                else { previous = (record.id, record.createdAtMs); stable = 1 }
+                // Even non-overlapping candidates are ambiguous. Never switch
+                // the destination of a write just because the first one vanished.
+                if let first = observed {
+                    guard first.0 == record.id else { throw SnapNoteError.multipleCandidates }
+                    guard first.1 == record.createdAtMs else { throw SnapNoteError.candidateRejected }
+                }
+                observed = (record.id, record.createdAtMs)
+                stable += 1
                 if stable >= 2 { candidate = record; break }
             }
             guard let record = candidate else { throw SnapNoteError.candidateNotFound }

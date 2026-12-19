@@ -5,10 +5,17 @@ import Foundation
 /// reads and multiple messages in one read are both normal.
 struct JSONLineDecoder {
     private var pending = Data()
+    private var discardingLine = false
     private let maximumLineBytes = 2 * 1024 * 1024
 
     mutating func append(_ bytes: Data) -> [[String: Any]] {
-        pending.append(bytes)
+        if discardingLine {
+            guard let end = bytes.firstIndex(of: 0x0a) else { return [] }
+            discardingLine = false
+            pending.append(contentsOf: bytes[bytes.index(after: end)...])
+        } else {
+            pending.append(bytes)
+        }
         var messages: [[String: Any]] = []
         while let newline = pending.firstIndex(of: 0x0a) {
             let line = Data(pending[..<newline])
@@ -19,11 +26,15 @@ struct JSONLineDecoder {
             messages.append(object)
         }
         // A malformed or unbounded stream cannot grow memory indefinitely.
-        if pending.count > maximumLineBytes { pending.removeAll() }
+        if pending.count > maximumLineBytes {
+            pending.removeAll()
+            discardingLine = true
+        }
         return messages
     }
 
     mutating func reset() {
+        discardingLine = false
         pending.removeAll(keepingCapacity: false)
     }
 }
@@ -78,11 +89,13 @@ final class RemoteBridge {
                 guard let self else { return }
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 if self.process === proc {
+                    _ = self.bumpGeneration()
                     self.process = nil
                     self.input = nil
                     self.output = nil
                 }
-                guard self.process == nil else { return }
+                // An intentional stop still needs its exit acknowledgement.
+                guard self.process == nil, self.currentGeneration() == gen &+ 1 else { return }
                 self.onStatus?(L10n.t("未连接", "Disconnected"))
                 self.onMessage?(["type": "helper_process_exited"])
             }
@@ -104,8 +117,11 @@ final class RemoteBridge {
                     }
                 }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.currentGeneration() == gen else { return }
-                    for message in messages { self.onMessage?(message) }
+                    guard let self else { return }
+                    for message in messages {
+                        guard self.currentGeneration() == gen else { return }
+                        self.onMessage?(message)
+                    }
                 }
             }
         }
