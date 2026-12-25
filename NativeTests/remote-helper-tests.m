@@ -1757,6 +1757,75 @@ static void TestJieLi011BDelayedZeroAudioShortTapAndSilentCutoffWatchdog(void) {
         assert(CountCommandsStartingWith(commands, 0x0C) == 0);
         [helper shutdown];
     }
+
+    // 3. Proactive rollover: acked, un-acked, slow resume, user stop mid-gap, quiet pick.
+    for (int mode = 0; mode < 5; mode++) {
+        NSMutableArray<NSDictionary *> *events = nil;
+        NSMutableArray<NSData *> *commands = nil;
+        RemoteHelper *helper = MakeTestHelper(&events, &commands);
+        helper.reopenDelaySeconds = 0.015;
+        helper.coldMicOpenWatchdogIntervalSeconds = 0.020;
+        helper.midCaptureReopenWatchdogIntervalSeconds = 0.150;
+        helper.rolloverStopAckTimeoutSeconds = 0.040;
+        helper.rolloverEarliestSeconds = mode == 4 ? 0.0 : 10.0;
+        helper.rolloverLatestSeconds = mode == 4 ? 10.0 : 0.050;
+        const uint8_t caps[] = {0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF7, 0x01, 0x00};
+        const uint8_t ack[] = {0x04, 0x00, 0x02, 0x00};
+        const uint8_t stop[] = {0x00, 0x00};
+        [helper handleControl:BytesData(caps, sizeof(caps))];
+        [helper handleCommand:@{@"type": @"ensure_capture"}];
+        [helper handleControl:BytesData(ack, sizeof(ack))];
+        if (mode == 4) {
+            int16_t loud[256], quiet[256];
+            for (int i = 0; i < 256; i++) { loud[i] = i % 2 ? 4000 : -4000; quiet[i] = i % 2 ? 40 : -40; }
+            for (int i = 0; i < 40; i++) [helper emitPCMSamples:loud count:256 sequence:0 inputRate:16000];
+            assert(CountEventsOfType(events, @"audio_segment_rollover") == 0);
+            for (int i = 0; i < 14; i++) [helper emitPCMSamples:quiet count:256 sequence:0 inputRate:16000];
+            assert(CountEventsOfType(events, @"audio_segment_rollover") == 0);
+            [helper emitPCMSamples:quiet count:256 sequence:0 inputRate:16000];
+            assert(CountEventsOfType(events, @"audio_segment_rollover") == 1);
+            [helper shutdown];
+            continue;
+        }
+        uint8_t adpcm[128];
+        memset(adpcm, 0x44, sizeof(adpcm));
+        [helper decodeAudio:BytesData(adpcm, sizeof(adpcm))];
+        [commands removeAllObjects];
+        SpinRunLoop(0.060);
+        [helper decodeAudio:BytesData(adpcm, sizeof(adpcm))];
+        assert(CountEventsOfType(events, @"audio_segment_rollover") == 1);
+        assert(CountCommandsStartingWith(commands, 0x0D) == 1);
+        assert(CountCommandsStartingWith(commands, 0x0C) == 0); // wait for AUDIO_STOP
+        [helper decodeAudio:BytesData(adpcm, sizeof(adpcm))];   // tail is kept, no second close
+        assert(CountEventsOfType(events, @"audio_frame") == 3);
+        assert(CountCommandsStartingWith(commands, 0x0D) == 1);
+        if (mode == 3) {
+            [helper handleCommand:@{@"type": @"stop_capture"}];
+            [commands removeAllObjects];
+            [helper handleControl:BytesData(stop, sizeof(stop))];
+            SpinRunLoop(0.100);
+            assert(CountCommandsStartingWith(commands, 0x0C) == 0); // never reopens after user stop
+            assert(helper.midCaptureReopen == NO && helper.rolloverStopAckTimer == nil);
+            [helper shutdown];
+            continue;
+        }
+        if (mode != 1) [helper handleControl:BytesData(stop, sizeof(stop))];
+        SpinRunLoop(mode == 1 ? 0.060 : 0.025);
+        assert(CountCommandsStartingWith(commands, 0x0C) == 1);
+        [helper handleControl:BytesData(ack, sizeof(ack))];
+        if (mode == 2) SpinRunLoop(0.100); // longer than the old cold budget (2 x 20 ms)
+        assert(CountEventsOfType(events, @"mic_open_error") == 0);
+        assert(helper.keepCaptureOpen == YES);
+        [helper decodeAudio:BytesData(adpcm, sizeof(adpcm))];
+        assert(CountEventsOfType(events, @"audio_frame") == 4);
+        assert(helper.midCaptureReopen == NO);
+        // Second segment also rolls over.
+        SpinRunLoop(0.060);
+        [helper decodeAudio:BytesData(adpcm, sizeof(adpcm))];
+        assert(CountEventsOfType(events, @"audio_segment_rollover") == 2);
+        [helper handleCommand:@{@"type": @"stop_capture"}];
+        [helper shutdown];
+    }
 }
 
 // (u) Composite multi-interface HID removal switches active metadata without emitting

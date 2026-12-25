@@ -222,6 +222,17 @@ static __weak RemoteHelper *gTestingHelper;
 @property(nonatomic, assign) NSTimeInterval delayedHostOpenWatchdogIntervalSeconds;
 @property(nonatomic, assign) NSTimeInterval coldMicOpenWatchdogIntervalSeconds;
 @property(nonatomic, assign) NSTimeInterval audioStallWatchdogIntervalSeconds;
+// Proactive segment rollover for remotes that go silent ~60 s after MIC_OPEN.
+@property(nonatomic, assign) NSTimeInterval rolloverEarliestSeconds;
+@property(nonatomic, assign) NSTimeInterval rolloverLatestSeconds;
+@property(nonatomic, assign) NSTimeInterval rolloverStopAckTimeoutSeconds;
+@property(nonatomic, assign) NSTimeInterval midCaptureReopenWatchdogIntervalSeconds;
+@property(nonatomic, strong) NSTimer *rolloverStopAckTimer;
+@property(nonatomic, assign) BOOL rolloverClosing;
+@property(nonatomic, assign) BOOL midCaptureReopen;
+@property(nonatomic, assign) NSTimeInterval segmentStartUptime;
+@property(nonatomic, assign) double segmentLoudness;
+@property(nonatomic, assign) NSUInteger segmentQuietFrames;
 @property(nonatomic, assign) BOOL remoteUsesDelayedHostOpenATVV;
 @property(nonatomic, assign) BOOL hasSilent60sCutoffQuirk;
 @property(nonatomic, assign) BOOL delayedHostOpenAwaitingAudio;
@@ -631,6 +642,10 @@ static CGEventRef KeyboardEventCallback(
     _delayedHostOpenWatchdogIntervalSeconds = 2.200;
     _coldMicOpenWatchdogIntervalSeconds = 0.650;
     _audioStallWatchdogIntervalSeconds = 2.000;
+    _rolloverEarliestSeconds = 45.0;
+    _rolloverLatestSeconds = 55.0;
+    _rolloverStopAckTimeoutSeconds = 0.600;
+    _midCaptureReopenWatchdogIntervalSeconds = 1.800;
     _captureProbeTimeoutSeconds = 2.000;
     _appSwitcherEscapeReleaseDelaySeconds = 0.040;
     _activeHeldModifierKeyCode = UINT16_MAX;
@@ -661,6 +676,10 @@ static CGEventRef KeyboardEventCallback(
     _delayedHostOpenWatchdogIntervalSeconds = 2.200;
     _coldMicOpenWatchdogIntervalSeconds = 0.650;
     _audioStallWatchdogIntervalSeconds = 2.000;
+    _rolloverEarliestSeconds = 45.0;
+    _rolloverLatestSeconds = 55.0;
+    _rolloverStopAckTimeoutSeconds = 0.600;
+    _midCaptureReopenWatchdogIntervalSeconds = 1.800;
     _captureProbeTimeoutSeconds = 2.000;
     _appSwitcherEscapeReleaseDelaySeconds = 0.040;
     _activeHeldModifierKeyCode = UINT16_MAX;
@@ -744,6 +763,7 @@ static CGEventRef KeyboardEventCallback(
             helper.micOpenRetryCount = 0;
             Emit(@"audio_stall_reopen_requested", @{@"frames": @(frames)});
             [helper closeMicrophoneForcefully];
+            helper.midCaptureReopen = YES;
             [helper scheduleReopenAfterDelay:helper.reopenDelaySeconds];
             KKRemotePeripheralContext *activeCtx = [helper activeContext];
             if (activeCtx) [helper saveLegacyATVVStateToContext:activeCtx];
@@ -751,7 +771,64 @@ static CGEventRef KeyboardEventCallback(
     }];
 }
 
+- (void)trackSegmentSamples:(const int16_t *)samples count:(NSUInteger)count {
+    if (!self.hasSilent60sCutoffQuirk || !self.keepCaptureOpen || !self.isStreaming || self.rolloverClosing) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    double sum = 0;
+    for (NSUInteger i = 0; i < count; i++) sum += abs((int)samples[i]);
+    double level = sum / (double)count;
+    if (self.emittedAudioFrameCount == 1 || self.segmentStartUptime <= 0) {
+        self.segmentStartUptime = now;
+        self.segmentLoudness = level;
+        self.segmentQuietFrames = 0;
+    }
+    self.segmentQuietFrames = level < self.segmentLoudness * 0.3 ? self.segmentQuietFrames + 1 : 0;
+    self.segmentLoudness += (level - self.segmentLoudness) * 0.005;
+    NSTimeInterval age = now - self.segmentStartUptime;
+    // Prefer a pause (~250 ms at ~60 frames/s) so the ~1.4 s hole costs few words.
+    if (age >= self.rolloverLatestSeconds ||
+        (age >= self.rolloverEarliestSeconds && self.segmentQuietFrames >= 15)) {
+        [self beginSegmentRolloverAtAge:age];
+    }
+}
+
+- (void)beginSegmentRolloverAtAge:(NSTimeInterval)age {
+    // Keep isStreaming=YES so the tail before AUDIO_STOP is still decoded. The
+    // AUDIO_STOP handler reopens; reopening before that ack can be ignored.
+    [self cancelAudioStallWatchdog];
+    self.rolloverClosing = YES;
+    self.midCaptureReopen = YES;
+    self.segmentStartUptime = 0;
+    Emit(@"audio_segment_rollover", @{@"frames": @(self.emittedAudioFrameCount), @"age": @(age)});
+    uint8_t bytesV04[] = {0x0D};
+    uint8_t bytesV10[] = {0x0D, self.streamID};
+    [self writeCommand:self.capsVersion == 0x0004
+        ? [NSData dataWithBytes:bytesV04 length:sizeof(bytesV04)]
+        : [NSData dataWithBytes:bytesV10 length:sizeof(bytesV10)]];
+    [self.rolloverStopAckTimer invalidate];
+    __weak RemoteHelper *weakSelf = self;
+    self.rolloverStopAckTimer = [NSTimer scheduledTimerWithTimeInterval:self.rolloverStopAckTimeoutSeconds repeats:NO block:^(NSTimer *timer) {
+        RemoteHelper *helper = weakSelf;
+        if (!helper || helper.rolloverStopAckTimer != timer) return;
+        helper.rolloverStopAckTimer = nil;
+        if (helper.stopped || !helper.keepCaptureOpen || !helper.rolloverClosing) return;
+        helper.rolloverClosing = NO;
+        helper.isStreaming = NO;
+        helper.audioFrameCount = 0;
+        helper.emittedAudioFrameCount = 0;
+        helper.micOpenRetryCount = 0;
+        [helper openMicrophone];
+        KKRemotePeripheralContext *activeCtx = [helper activeContext];
+        if (activeCtx) [helper saveLegacyATVVStateToContext:activeCtx];
+    }];
+}
+
 - (void)cancelMicrophoneOpenTimers {
+    [self.rolloverStopAckTimer invalidate];
+    self.rolloverStopAckTimer = nil;
+    self.rolloverClosing = NO;
+    self.midCaptureReopen = NO;
+    self.segmentStartUptime = 0;
     [self.reopenTimer invalidate];
     self.reopenTimer = nil;
     [self.micOpenWatchdogTimer invalidate];
@@ -812,7 +889,10 @@ static CGEventRef KeyboardEventCallback(
         (now - self.lastVoicePressUptime) < 3.0;
     NSTimeInterval interval;
     NSUInteger maxRetries = 4;
-    if (self.remoteUsesDelayedHostOpenATVV) {
+    if (self.midCaptureReopen) {
+        // Audio resumes ~1.40 s after MIC_CLOSE; the cold-open budget is too short.
+        interval = self.midCaptureReopenWatchdogIntervalSeconds;
+    } else if (self.remoteUsesDelayedHostOpenATVV) {
         if (recentPhysicalVoicePress) {
             interval = self.delayedHostOpenWatchdogIntervalSeconds > 0
                 ? self.delayedHostOpenWatchdogIntervalSeconds : 2.200;
@@ -3410,6 +3490,9 @@ static NSDictionary *KKBuildDeviceMetadataPayload(
             }
             uint8_t reason = data.length > 1 ? b[1] : 0;
             [self cancelAudioStallWatchdog];
+            [self.rolloverStopAckTimer invalidate];
+            self.rolloverStopAckTimer = nil;
+            self.rolloverClosing = NO;
             if (self.remoteUsesDelayedHostOpenATVV &&
                 reason == 0x02 &&
                 self.keepCaptureOpen &&
@@ -3739,7 +3822,11 @@ static NSDictionary *KKBuildDeviceMetadataPayload(
     [self.micOpenWatchdogTimer invalidate];
     self.micOpenWatchdogTimer = nil;
     self.micOpenRetryCount = 0;
-    [self armAudioStallWatchdogIfNeeded];
+    if (!self.rolloverClosing) {
+        self.midCaptureReopen = NO;
+        [self armAudioStallWatchdogIfNeeded];
+        [self trackSegmentSamples:samples count:count];
+    }
 
     NSMutableData *pcm = nil;
     if (inputRate == 16000) {
